@@ -1,5 +1,8 @@
 package com.atul.stepnudge
 
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -68,5 +71,15 @@ class CostTest {
         watch.resetCost()
         watch.pass(7 * 3_600_000L)
         costsAtMost(14.5, "sitting still 7 h") // eight nudges, each holding the watch for its buzz
+    }
+
+    /** The app shows no emoji, so it shouldn't look up and load an emoji font each time it's opened. */
+    @Test
+    fun `no emoji font at startup`() {
+        val startup = watch.app.packageManager.getProviderInfo(
+            ComponentName(watch.app, "androidx.startup.InitializationProvider"), PackageManager.GET_META_DATA,
+        ).metaData.keySet()
+        assertFalse("$startup", startup.any { "emoji" in it })
+        assertTrue("$startup", startup.any { "ProfileInstaller" in it }) // this one makes the app start faster
     }
 }
