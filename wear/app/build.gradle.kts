@@ -33,7 +33,11 @@ android {
     packaging {
         resources.excludes += listOf("kotlin/**", "META-INF/*.version", "META-INF/*.kotlin_module", "META-INF/**/LICENSE.txt", "DebugProbesKt.bin")
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Java's optimising compiler sometimes crashes on the simulated watch.
+        unitTests.all { it.jvmArgs("-XX:TieredStopAtLevel=1") }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

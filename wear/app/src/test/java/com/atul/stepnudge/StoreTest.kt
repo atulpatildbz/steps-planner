@@ -1,7 +1,7 @@
 package com.atul.stepnudge
 
-import java.util.concurrent.CyclicBarrier
-import java.util.concurrent.Executors
+import android.os.SystemClock
+import android.provider.Settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -87,7 +87,7 @@ class StoreTest {
     fun `after a reboot the old pairing is dropped even once the counter has overtaken it`() {
         Store.saveBatch(c, 1_000, watch.now)
         Store.syncCounter(c, 200, watch.now)
-        c.getSharedPreferences("nudge", 0).edit().putLong("pairedBoot", -3_600_000).apply() // paired before a reboot
+        Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 7) // rebooted
         watch.pass(60_000)
         Store.syncCounter(c, 300, watch.now) // 300 steps since the reboot, not 100 since the pairing
         assertEquals(1_000, today)
@@ -99,31 +99,47 @@ class StoreTest {
         Store.saveBatch(c, 1_000, watch.now)
         Store.syncCounter(c, 5_000, watch.now)
         // Earlier versions didn't note which boot a pairing belongs to.
-        c.getSharedPreferences("nudge", 0).edit().remove("pairedBoot").apply()
+        c.getSharedPreferences("nudge", 0).edit().remove("pairedBootCount").apply()
         watch.pass(3 * 60_000)
         Store.syncCounter(c, 5_050, watch.now)
         assertEquals(1_050, today)
     }
 
+    @Test
+    @Config(shadows = [BootedAnHourLater::class])
+    fun `setting the clock doesn't drop the pairing`() {
+        Store.saveBatch(c, 1_000, SystemClock.elapsedRealtime())
+        Store.syncCounter(c, 5_000, SystemClock.elapsedRealtime())
+        BootedAnHourLater.bootedAt += 10_000 // the clock jumps, time since boot doesn't
+        watch.pass(10_000 + 60_000)
+        Store.syncCounter(c, 5_050, SystemClock.elapsedRealtime())
+        assertEquals(1_050, today)
+    }
+
+    @Test
+    fun `a finished walk never overwrites a newer, higher count`() {
+        Store.saveBatch(c, 1_250, watch.now)
+        Store.countWalk(c, 1_200)
+        assertEquals(1_250, today)
+        Store.countWalk(c, 1_300)
+        assertEquals(1_300, today)
+    }
+
     /** Health Services and the step sensor report on different threads. */
     @Test
-    fun `a batch and a reading at the same moment still pair`() {
-        val pool = Executors.newFixedThreadPool(2)
-        try {
-            for (i in 1..300) {
-                val counter = 5_000L + i * 100; val steps = 1_000L + i * 100
-                val both = CyclicBarrier(2)
-                watch.pass(10_000)
-                val at = watch.now
-                listOf(
-                    pool.submit { both.await(); Store.saveBatch(c, steps, at) },
-                    pool.submit { both.await(); Store.syncCounter(c, counter, at, at) },
-                ).forEach { it.get() }
-                watch.pass(10_000)
-                Store.syncCounter(c, counter + 50, watch.now)
-                assertEquals("round $i", steps + 50, today)
+    fun `whoever saves steps waits for whoever is already at it`() {
+        val saves = listOf(
+            { Store.saveBatch(c, 1_000, watch.now) }, { Store.syncCounter(c, 5_000, watch.now) }, { Store.countWalk(c, 1_000) },
+        )
+        for ((i, save) in saves.withIndex()) {
+            val other = Thread(save)
+            synchronized(Store) {
+                other.start()
+                other.join(200)
+                assertTrue("save $i didn't wait", other.isAlive)
             }
-        } finally { pool.shutdown() }
+            other.join()
+        }
     }
 
     @Test

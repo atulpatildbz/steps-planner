@@ -75,13 +75,13 @@ class CatchUpService : Service(), SensorEventListener {
     private var givingUp = false // listening again would let the watch sleep before we're done
     private var deadline = 0L // ms since boot
     private var live = false
-    private var heard = false // from the sensor, since we last asked it
+    private var stopped = false
     private var latencyMs = 0L
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) if (running && !heard) finishSoon() else finish(done = false)
+        if (intent?.action == ACTION_STOP) if (running) stop() else stopSelf()
         if (intent?.action == ACTION_STOP || running) return START_NOT_STICKY
         running = true
         need = intent?.getIntExtra("need", 0) ?: 0
@@ -108,8 +108,22 @@ class CatchUpService : Service(), SensorEventListener {
         }
         getSystemService(DisplayManager::class.java).registerDisplayListener(screen, handler)
         CatchUp.state.value = CatchUp.Progress(0, need)
+        sensors.registerListener(keeper, sensor, SensorManager.SENSOR_DELAY_NORMAL, (MAX_LATENCY_MS * 1_000).toInt())
         listen()
         return START_NOT_STICKY
+    }
+
+    /** Keeps the sensor counting while [listen] swaps one request for the next, and passes on anything it hears. */
+    private val keeper = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) = this@CatchUpService.onSensorChanged(e)
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    /** The screen moves on at once; the last steps are counted a moment later, and can't buzz anymore. */
+    private fun stop() {
+        stopped = true
+        CatchUp.state.value = null
+        finishSoon()
     }
 
     private val giveUp = object : BroadcastReceiver() {
@@ -122,10 +136,10 @@ class CatchUpService : Service(), SensorEventListener {
     /** Collects the steps the sensor is still holding first, so they count. */
     private fun finishSoon() {
         if (!running || givingUp) return
-        stayAwake()
+        wake.acquire(2 * FLUSH_MS)
         givingUp = true
         sensors.flush(this)
-        handler.postDelayed({ finish(done = false) }, 500)
+        handler.postDelayed({ finish(done = false) }, FLUSH_MS)
     }
 
     private val screen = object : DisplayManager.DisplayListener {
@@ -145,11 +159,15 @@ class CatchUpService : Service(), SensorEventListener {
     /** (Re)starts the sensor. The counter runs since boot, so no steps are lost in between. */
     private fun listen() {
         live = screenLit()
-        heard = false
         latencyMs = allowedLatency()
         stayAwake()
         sensors.unregisterListener(this)
-        sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, (latencyMs * 1_000).toInt())
+        if (!sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, (latencyMs * 1_000).toInt())) {
+            // Shouldn't happen, but sleeping now would miss the goal: stay up and keep trying.
+            wake.acquire(maxOf(AWAKE_MS, deadline - SystemClock.elapsedRealtime()))
+            handler.postDelayed(relisten, LIVE_MS)
+            return
+        }
         if (live || baseline < 0) sensors.flush(this) // hand over the current count straight away
         if (sensor!!.isWakeUpSensor) wake.release() // the sensor wakes us from here
     }
@@ -159,12 +177,12 @@ class CatchUpService : Service(), SensorEventListener {
 
     override fun onSensorChanged(e: SensorEvent) {
         if (!running) return
-        heard = true
         val at = e.timestamp / 1_000_000
         // Readings from before the start only set the starting point; the first can be another app's old one.
         if (baseline < 0 || at <= startedAt) baseline = maxOf(baseline, e.values[0])
         if (at > deadline) return finish(done = false)
-        walked = (e.values[0] - baseline).toInt()
+        walked = maxOf(walked, (e.values[0] - baseline).toInt()) // an old count may come after a newer one
+        if (stopped) return
         CatchUp.state.value = CatchUp.Progress(walked, need)
         if (walked >= need) return finish(done = true)
         if (live && walked - lastNotified >= 100) { // no one sees it while the screen is off
@@ -186,15 +204,16 @@ class CatchUpService : Service(), SensorEventListener {
         if (!running) return stopSelf()
         running = false
         // Before anything else: with the screen off, letting go of the sensor lets the watch sleep, buzz unsent.
-        stayAwake()
+        wake.acquire(AWAKE_MS)
         sensors.unregisterListener(this)
+        sensors.unregisterListener(keeper)
         handler.removeCallbacksAndMessages(null)
         getSystemService(AlarmManager::class.java).cancel(giveUpIntent())
         unregisterReceiver(giveUp)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(screen)
 
         // Count the walk straight away rather than waiting for Health Services' next batch.
-        if (walked > 0 && startDay == Store.today()) Store.saveSteps(this, maxOf(startSteps + walked, Store.todaySteps(this)))
+        if (walked > 0 && startDay == Store.today()) Store.countWalk(this, startSteps + walked)
         CatchUp.state.value = null
 
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -258,8 +277,9 @@ class CatchUpService : Service(), SensorEventListener {
         private const val LIVE_MS = 2_000L
         /** Faster than anyone keeps up, so the sensor always wakes us before the goal, never after. */
         private const val SPRINT_PER_SEC = 4
-        /** Slack for the first steps after a rest, which sensors sit on and then report all at once. */
-        private const val HELD_BACK = 5
+        /** Slack for the first steps after a rest, which sensors may sit on for 10 s and then report all at once. */
+        private const val HELD_BACK = 20
+        private const val FLUSH_MS = 1_000L
         private const val AWAKE_MS = 1_000L
         private const val MAX_LATENCY_MS = 30 * 60_000L // in µs it has to fit an Int, or Android ignores the request
     }

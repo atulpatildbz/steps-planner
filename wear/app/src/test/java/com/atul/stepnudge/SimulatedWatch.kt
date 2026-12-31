@@ -135,6 +135,7 @@ object SimulatedWatch {
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER))
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER).also { shadowOf(it).setWakeUpFlag(true) })
         cost = Cost(); staleReading = 0; dozing = false
+        alarmsLateBy = 0; refuseSensor = 0; countsOnlyWhileOn = false; uncounted = 0
         app.getSharedPreferences("nudge", 0).registerOnSharedPreferenceChangeListener(countWrites)
     }
 
@@ -187,7 +188,7 @@ object SimulatedWatch {
     fun walk(steps: Int, perMinute: Int = 100, onStep: (Int) -> Unit = {}): Long {
         for (i in 1..steps) {
             pass(60_000L / perMinute)
-            counter++
+            if (uncounted > 0) uncounted-- else counter++
             healthSteps++
             lastStepAt = now
             sensors.forEach { it.queue += counter.toFloat() to now }
@@ -297,6 +298,7 @@ object SimulatedWatch {
 
     /** A watch left lying still puts off alarms that don't insist. */
     var dozing = false
+    var alarmsLateBy = 0L
 
     private var inAlarm = false
     private var calling: SensorEventListener? = null
@@ -307,7 +309,7 @@ object SimulatedWatch {
     /** Runs an alarm that's due. The system lets go as soon as the app has decided. */
     private fun runDueAlarm() {
         val alarm = alarms.scheduledAlarms.filter { !dozing || it.isAllowWhileIdle }.minByOrNull { it.triggerAtMs } ?: return
-        if (alarm.triggerAtMs > System.currentTimeMillis()) return
+        if (alarm.triggerAtMs + alarmsLateBy > System.currentTimeMillis()) return
         inAlarm = true
         cost.alarms++
         systemCall {
@@ -349,6 +351,7 @@ object SimulatedWatch {
     /** Like the real thing, asking twice for the same sensor changes nothing: the old batching stays. */
     fun onRegister(listener: SensorEventListener, sensor: Sensor, latencyMs: Long): Boolean {
         if (sensors.any { it.listener === listener && it.sensor === sensor }) return false
+        if (refuseSensor > 0) { refuseSensor--; return false }
         // A new listener is told the current count, but like any other reading it may sit in the batch.
         // If another app has the sensor on, it first gets the last count that app saw, which can be old,
         // and nothing says so: the current one comes in a separate call, later.
@@ -365,6 +368,19 @@ object SimulatedWatch {
     /** How many steps behind another app's last reading is; 0 if no other app has the sensor on. */
     var staleReading = 0
 
+    /** The next so many requests for a sensor fail. */
+    var refuseSensor = 0
+
+    /** Android only promises to count steps while someone listens; a step taken in between is lost. */
+    var countsOnlyWhileOn = false
+    private var uncounted = 0
+
+    /** Leaves only the step sensor that can't wake the watch. */
+    fun withoutWakeUpSensor() {
+        val sm = app.getSystemService(SensorManager::class.java)
+        shadowOf(sm).removeSensor(sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER, true))
+    }
+
     /** Step sensors sit on the first few steps after a rest, then report them all at once. */
     fun burst(steps: Int) {
         counter += steps; healthSteps += steps; lastStepAt = now
@@ -374,6 +390,7 @@ object SimulatedWatch {
     /** A wake-up sensor keeps the watch up only while it's calling; hanging up mid-call ends that at once. */
     fun onUnregister(listener: SensorEventListener) {
         sensors.removeAll { it.listener === listener }
+        if (countsOnlyWhileOn && sensors.isEmpty()) uncounted++
         if (calling === listener) { calling = null; systemHold = false; maybeSleep() }
     }
     fun onFlush(listener: SensorEventListener) { sensors.filter { it.listener === listener }.forEach { it.flush = true } }

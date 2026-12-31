@@ -109,14 +109,14 @@ class AlertBehaviorTest {
 
     @Test
     fun `steps reported in a burst after a rest still finish on time`() {
-        for (left in 11..60 step 7) {
+        for (left in 21..130 step 7) {
             watch.reset()
             watch.planBehindBy(400)
             val need = watch.startCatchUp()
             watch.walk(need - left)
             watch.pass(60_000)
-            watch.burst(10)
-            val at = watch.walk(left - 10, perMinute = 200)
+            watch.burst(20)
+            val at = watch.walk(left - 20, perMinute = 200)
             watch.pass(5_000)
             assertTrue("with $left left", watch.buzzes.single().reachedWearerAt!! - at <= SimulatedWatch.PROMPT_MS)
         }
@@ -148,6 +148,83 @@ class AlertBehaviorTest {
     }
 
     @Test
+    fun `stopping counts every step even if the sensor repeats an old count first`() {
+        watch.planBehindBy(1_000)
+        val before = Store.todaySteps(watch.app)
+        watch.startCatchUp()
+        watch.walk(200)
+        watch.staleReading = 90
+        watch.raiseWrist()
+        watch.pass(100)
+        watch.tapStop()
+        watch.pass(2_000)
+        assertEquals(before + 200, Store.todaySteps(watch.app))
+    }
+
+    @Test
+    fun `no caught-up buzz after tapping Stop`() {
+        watch.planBehindBy(100)
+        val need = watch.startCatchUp()
+        watch.walk(need - 1)
+        watch.tapStop()
+        watch.burst(5)
+        watch.pass(5_000)
+        assertFalse(watch.walking)
+        assertEquals(0, watch.buzzes.size + watch.notifications.size)
+    }
+
+    @Test
+    fun `twenty steps reported all at once buzz on time`() {
+        watch.planBehindBy(20)
+        val need = watch.startCatchUp()
+        watch.pass(60_000)
+        watch.burst(need)
+        watch.pass(SimulatedWatch.PROMPT_MS)
+        assertEquals(1, watch.buzzes.size)
+    }
+
+    @Test
+    fun `no step is lost between two looks at the sensor`() {
+        watch.countsOnlyWhileOn = true
+        watch.planBehindBy(1_000)
+        watch.walk(watch.startCatchUp())
+        watch.pass(SimulatedWatch.PROMPT_MS)
+        assertEquals(1, watch.buzzes.size)
+    }
+
+    @Test
+    fun `a refused sensor request doesn't lose the buzz`() {
+        for (refusals in listOf(1, 3)) {
+            watch.reset()
+            watch.planBehindBy(300)
+            val need = watch.startCatchUp()
+            watch.refuseSensor = refusals
+            watch.walk(need)
+            watch.pass(SimulatedWatch.PROMPT_MS)
+            assertEquals("$refusals refused", 1, watch.buzzes.size)
+            watch.pass(10_000)
+            assertTrue(watch.asleep)
+        }
+    }
+
+    @Test
+    fun `without a wake-up sensor it still buzzes, and still gives up when the alarm is late`() {
+        watch.withoutWakeUpSensor()
+        watch.planBehindBy(100)
+        watch.walk(watch.startCatchUp())
+        watch.pass(SimulatedWatch.PROMPT_MS)
+        assertEquals(1, watch.buzzes.size)
+
+        watch.planBehindBy(100)
+        watch.startCatchUp()
+        watch.alarmsLateBy = 5 * 60_000
+        watch.pass(25 * 60_000)
+        assertFalse(watch.walking)
+        assertEquals(0, watch.sensorsInUse)
+        assertTrue(watch.asleep)
+    }
+
+    @Test
     fun `stopping is instant once the walk is on screen`() {
         watch.planBehindBy(1_000)
         watch.startCatchUp()
@@ -174,7 +251,7 @@ class AlertBehaviorTest {
         watch.planBehindBy(12_000, target = 100_000)
         val need = watch.startCatchUp()
         assertTrue("asked for $need", need > 11_900)
-        watch.walk(need - 1, 120)
+        watch.walk(need - 1, 120) { if (it == need / 2) assertTrue("awake mid-walk", watch.asleep) }
         assertEquals("early buzzes", 0, watch.buzzes.size)
         val reachedAt = watch.walk(1, 120)
         watch.walk(200, 120)

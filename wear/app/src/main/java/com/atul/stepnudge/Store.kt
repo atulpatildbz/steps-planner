@@ -3,6 +3,7 @@ package com.atul.stepnudge
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.provider.Settings
 import java.time.Instant
 import java.time.ZoneId
 
@@ -45,6 +46,9 @@ object Store {
 
     /** Today's count is whatever the latest reading says; a reading can correct an earlier one downwards. */
     @Synchronized fun saveSteps(c: Context, steps: Long) = prefs(c).edit().putSteps(c, steps).apply()
+
+    /** Counts a finished walk straight away, unless Health Services already reported more. */
+    @Synchronized fun countWalk(c: Context, steps: Long) = saveSteps(c, maxOf(steps, todaySteps(c)))
 
     private fun SharedPreferences.Editor.putSteps(c: Context, steps: Long) = this
         .putLong("steps", steps)
@@ -110,7 +114,7 @@ object Store {
         if (batch != null && batch.end in (counterAt - 1_000)..(readAt + 1_000)) {
             putLong("pairedSteps", batch.steps)
             putLong("pairedCounter", counter)
-            putLong("pairedBoot", bootedAt())
+            putInt("pairedBootCount", bootCount(c))
             putString("pairedDate", today())
             putSteps(c, batch.steps) // marks the count as just checked
             return true
@@ -119,11 +123,13 @@ object Store {
         val pairedCounter = p.getLong("pairedCounter", -1)
         // The counter restarts from zero on reboot, so a pairing only holds within one boot.
         // Earlier versions didn't save which, so trust a pairing from just before the update.
-        if (p.getString("pairedDate", null) != today() || !p.getLong("pairedBoot", bootedAt()).sameBoot() || pairedCounter !in 0..counter) return false
+        if (p.getString("pairedDate", null) != today() || p.getInt("pairedBootCount", bootCount(c)) != bootCount(c) || pairedCounter !in 0..counter) return false
         // Never below Health Services' own count, in case the counter reading is older than its batch.
         putSteps(c, maxOf(p.getLong("pairedSteps", 0) + counter - pairedCounter, batchToday ?: 0))
         return true
     }
+
+    private fun bootCount(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     private fun bootedAt() = System.currentTimeMillis() - SystemClock.elapsedRealtime()
 
