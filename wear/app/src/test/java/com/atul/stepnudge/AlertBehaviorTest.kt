@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Looper
 import android.os.SystemClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 class AlertBehaviorTest {
@@ -209,7 +212,7 @@ class AlertBehaviorTest {
 
     @Test
     fun `a request refused during a glance doesn't delay the buzz`() {
-        for (left in 60..120 step 5) {
+        for (left in 60..240 step 4) for (pace in listOf(120, 180)) {
             watch.reset()
             watch.planBehindBy(300)
             val need = watch.startCatchUp()
@@ -218,10 +221,12 @@ class AlertBehaviorTest {
             watch.raiseWrist()
             watch.pass(500)
             watch.lowerWrist()
-            val at = watch.walk(left, perMinute = 180)
+            // Timers stand still while a real watch sleeps, so a retry left behind would block the next request.
+            assertEquals("retry left behind", Duration.ZERO, shadowOf(Looper.getMainLooper()).nextScheduledTaskTime)
+            val at = watch.walk(left, perMinute = pace)
             watch.pass(20_000)
             val delay = watch.buzzes.single().reachedWearerAt!! - at
-            assertTrue("with $left left: $delay ms", delay <= SimulatedWatch.PROMPT_MS)
+            assertTrue("with $left left at $pace a minute: $delay ms", delay <= SimulatedWatch.PROMPT_MS)
         }
     }
 
@@ -295,7 +300,7 @@ class AlertBehaviorTest {
         watch.planBehindBy(12_000, target = 100_000)
         val need = watch.startCatchUp()
         assertTrue("asked for $need", need > 11_900)
-        watch.walk(need - 1, 120) { if (it == need / 2) assertTrue("awake mid-walk", watch.asleep) }
+        watch.walk(need - 1, 120) { if (it % 1_000 == 0) assertTrue("awake after $it", watch.asleep) }
         assertEquals("early buzzes", 0, watch.buzzes.size)
         val reachedAt = watch.walk(1, 120)
         watch.walk(200, 120)
@@ -363,6 +368,19 @@ class AlertBehaviorTest {
         watch.pass(5_000)
         assertFalse(watch.walking)
         assertEquals(before + 10, Store.todaySteps(watch.app))
+    }
+
+    @Test
+    fun `giving up counts a last-second dash too`() {
+        watch.planBehindBy(100)
+        val before = Store.todaySteps(watch.app)
+        watch.startCatchUp()
+        watch.pass(15 * 60_000 - 2_000L)
+        watch.burst(50) // far enough to make it ask the sensor again, just as it's wrapping up
+        watch.pass(3_500) // two seconds to the deadline, one to wrap up
+        assertFalse(watch.walking)
+        assertEquals(before + 50, Store.todaySteps(watch.app))
+        assertEquals(0, watch.sensorsInUse)
     }
 
     @Test

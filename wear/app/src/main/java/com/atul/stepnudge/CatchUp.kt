@@ -161,7 +161,9 @@ class CatchUpService : Service(), SensorEventListener {
     private fun listen() {
         handler.removeCallbacks(relisten) // this is it; one left waiting would hold up the next
         live = screenLit()
-        latencyMs = allowedLatency()
+        // The sensor answers a new request with the current count right away. Leave room for the steps in it, or
+        // that answer would call for yet another request, about once a second for the whole walk.
+        latencyMs = maxOf(LIVE_MS, allowedLatency() * 3 / 4)
         stayAwake()
         sensors.unregisterListener(this)
         if (!sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, (latencyMs * 1_000).toInt())) {

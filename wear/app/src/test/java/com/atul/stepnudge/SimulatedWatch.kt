@@ -71,6 +71,7 @@ object SimulatedWatch {
     private class Registration(val listener: SensorEventListener, val sensor: Sensor, val latencyMs: Long) {
         val queue = mutableListOf<Pair<Float, Long>>() // count, time of the step
         var flush = false
+        var answerAt = Long.MAX_VALUE
         var current: Triple<Float, Long, Long>? = null // count, time of the step, when we get to hear it
     }
 
@@ -135,7 +136,7 @@ object SimulatedWatch {
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER))
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER).also { shadowOf(it).setWakeUpFlag(true) })
         cost = Cost(); staleReading = 0; dozing = false
-        alarmsLateBy = 0; refuseSensor = 0; countsOnlyWhileOn = false; uncounted = 0
+        answersAtOnce = false; alarmsLateBy = 0; refuseSensor = 0; countsOnlyWhileOn = false; uncounted = 0
         app.getSharedPreferences("nudge", 0).registerOnSharedPreferenceChangeListener(countWrites)
     }
 
@@ -244,6 +245,7 @@ object SimulatedWatch {
         if (!asleep) looper.idle()
         for (r in sensors.toList()) {
             r.current?.takeIf { now >= it.third }?.let { r.queue += it.first to it.second; r.flush = true; r.current = null }
+            if (now >= r.answerAt) { r.flush = true; r.answerAt = Long.MAX_VALUE }
             val due = r.flush || (r.queue.isNotEmpty() && now - r.queue.first().second >= r.latencyMs)
             if (!due || r !in sensors) continue
             if (!asleep) deliver(r)
@@ -356,6 +358,7 @@ object SimulatedWatch {
         // If another app has the sensor on, it first gets the last count that app saw, which can be old,
         // and nothing says so: the current one comes in a separate call, later.
         sensors += Registration(listener, sensor, latencyMs).also {
+            if (answersAtOnce) it.answerAt = now + 1_000
             val lastStep = maxOf(lastStepAt, now - 1)
             if (staleReading > 0) {
                 it.queue += (counter - staleReading).toFloat() to now - 60_000
@@ -364,6 +367,12 @@ object SimulatedWatch {
         }
         return true
     }
+
+    /**
+     * A Pixel Watch 4 answers each new request with the current count about a second later, whatever batching was
+     * asked for. Android doesn't promise that, so by default the first count sits in the batch like any other.
+     */
+    var answersAtOnce = false
 
     /** How many steps behind another app's last reading is; 0 if no other app has the sensor on. */
     var staleReading = 0

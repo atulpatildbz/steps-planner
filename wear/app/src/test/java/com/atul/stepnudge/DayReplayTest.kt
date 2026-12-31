@@ -21,6 +21,7 @@ class DayReplayTest(private val day: Int) {
         val r = Random(day)
         val out = mutableListOf<String>()
         watch.reset(hour = 9)
+        watch.answersAtOnce = true // as on a Pixel Watch 4
         Health.register(watch.app)
         val start = watch.now
         val target = 3_000L + r.nextInt(8) * 1_000

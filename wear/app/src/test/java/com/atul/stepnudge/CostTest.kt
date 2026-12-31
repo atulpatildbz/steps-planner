@@ -16,6 +16,7 @@ class CostTest {
 
     @Before fun setUp() {
         watch.reset()
+        watch.answersAtOnce = true
         Health.register(watch.app)
     }
 
@@ -31,7 +32,7 @@ class CostTest {
         watch.resetCost()
         watch.walk(need)
         watch.pass(10_000)
-        costsAtMost(8.0, "catch-up of $need") // was 607 s when it held the watch awake
+        costsAtMost(13.0, "catch-up of $need") // was 607 s when it held the watch awake
     }
 
     @Test
@@ -41,7 +42,7 @@ class CostTest {
         watch.resetCost()
         watch.walk(need)
         watch.pass(10_000)
-        costsAtMost(6.0, "catch-up of $need")
+        costsAtMost(7.5, "catch-up of $need")
     }
 
     @Test
