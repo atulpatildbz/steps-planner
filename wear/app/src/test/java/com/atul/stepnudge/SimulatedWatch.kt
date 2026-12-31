@@ -5,14 +5,17 @@ import android.app.AlarmManager
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.SharedPreferences
 import android.hardware.Sensor
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.Display
 import androidx.health.services.client.ExerciseClient
 import androidx.health.services.client.HealthServices
 import androidx.health.services.client.HealthServicesClient
@@ -34,7 +37,10 @@ import org.robolectric.annotation.ClassName
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.SensorEventBuilder
+import org.robolectric.shadows.ShadowBroadcastPendingResult
+import org.robolectric.shadows.ShadowBroadcastReceiver
 import org.robolectric.shadows.ShadowNotificationManager
 import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.shadows.ShadowSensor
@@ -68,6 +74,7 @@ object SimulatedWatch {
     }
 
     private const val TICK_MS = 100L
+    private const val WAKE_MS = 300L
     /** How long the watch must stay awake for an alert to get from the app to the wearer. */
     private const val HANDOFF_MS = 200L
     /** The most a buzz may trail the step that earned it. */
@@ -99,7 +106,9 @@ object SimulatedWatch {
 
     // What the app costs. Screen-on time isn't the app's doing, so it's left out.
     class Cost(var awakeMs: Long = 0, var wakeUps: Int = 0, var sensorEvents: Int = 0, var healthBatches: Int = 0, var alarms: Int = 0, var writes: Int = 0) {
-        override fun toString() = "awake ${awakeMs / 1000.0}s, wake-ups $wakeUps, sensor events $sensorEvents, health batches $healthBatches, alarms $alarms, writes $writes"
+        /** Each wake-up also costs the time it takes to come up and settle down again; a cautious guess. */
+        val totalAwakeMs get() = awakeMs + wakeUps * WAKE_MS
+        override fun toString() = "TOTAL ${totalAwakeMs / 1000.0}s = awake ${awakeMs / 1000.0}s, wake-ups $wakeUps, sensor events $sensorEvents, health batches $healthBatches, alarms $alarms, writes $writes"
     }
     var cost = Cost()
         private set
@@ -113,7 +122,8 @@ object SimulatedWatch {
     /** A fresh watch at noon, asleep on the wrist. */
     fun reset(hour: Int = 12) {
         locks.clear(); alerts.clear(); sensors.clear()
-        service = null; screenOn = false; systemHold = false; asleep = true; inAlarm = false
+        service = null; screenOn = false; systemHold = false; asleep = true; inAlarm = false; calling = null
+        display(Display.STATE_OFF)
         counter = 5_000 // steps since boot, unrelated to today's count
         CatchUp.state.value = null
         SystemClock.setCurrentTimeMillis(LocalDate.now().atTime(hour, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
@@ -123,7 +133,7 @@ object SimulatedWatch {
         val sm = shadowOf(app.getSystemService(SensorManager::class.java))
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER))
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER).also { shadowOf(it).setWakeUpFlag(true) })
-        cost = Cost()
+        cost = Cost(); staleReading = 0
         app.getSharedPreferences("nudge", 0).registerOnSharedPreferenceChangeListener(countWrites)
     }
 
@@ -163,6 +173,8 @@ object SimulatedWatch {
         looper.idle()
     }
 
+    fun killCatchUpService() { service!!.destroy() }
+
     fun tapStop() {
         raiseWrist()
         CatchUp.stop(app)
@@ -190,16 +202,28 @@ object SimulatedWatch {
         lowerWrist()
     }
 
-    fun raiseWrist() { screenOn = true; wake() }
-    fun lowerWrist() { screenOn = false; maybeSleep() }
+    fun raiseWrist() { screenOn = true; wake(); display(Display.STATE_ON) }
+
+    /** The system stays up just long enough to tell the app the screen went dark. */
+    fun lowerWrist() {
+        systemHold = true
+        screenOn = false
+        display(Display.STATE_OFF)
+        systemHold = false
+        maybeSleep()
+    }
+
+    private fun display(state: Int) {
+        shadowOf(app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)).setState(state)
+        looper.idle()
+    }
 
     /** Lets time go by. */
     fun pass(ms: Long) {
-        var left = ms
-        while (left > 0) {
-            val step = minOf(left, TICK_MS)
+        val until = now + ms
+        while (now < until) {
+            val step = minOf(until - now, TICK_MS)
             ShadowSystemClock.advanceBy(Duration.ofMillis(step))
-            left -= step
             if (!asleep && !screenOn) cost.awakeMs += step
             maybeSleep() // a timed lock may have run out
             hardware()
@@ -215,11 +239,15 @@ object SimulatedWatch {
 
     /** The parts that keep going while the processor sleeps: sensor batching, Health Services, alarms. */
     private fun hardware() {
+        if (!asleep) looper.idle()
         for (r in sensors.toList()) {
             val due = r.flush || (r.queue.isNotEmpty() && now - r.queue.first().second >= r.latencyMs)
             if (!due || r !in sensors) continue
             if (!asleep) deliver(r)
-            else if (r.sensor.isWakeUpSensor) systemCall { deliver(r) }
+            else if (r.sensor.isWakeUpSensor) {
+                systemCall { calling = r.listener; deliver(r); calling = null }
+                if (!asleep) looper.idle() // work the app posted, if it kept the watch up for it
+            }
         }
         val listener = healthListener
         if (listener != null && healthSteps != healthSent && (now - healthSentAt >= HEALTH_BATCH_MS || (healthFlush && !asleep))) {
@@ -266,6 +294,7 @@ object SimulatedWatch {
     val nextAlarmAt: Long? get() = alarms.peekNextScheduledAlarm()?.triggerAtMs
 
     private var inAlarm = false
+    private var calling: SensorEventListener? = null
 
     /** Sits still until the app's next alarm has run. */
     fun sitStillUntilAlarm() = pass(checkNotNull(nextAlarmAt) { "no alarm set" } - System.currentTimeMillis())
@@ -277,13 +306,18 @@ object SimulatedWatch {
         inAlarm = true
         cost.alarms++
         systemCall {
-            val before = alerts.size
+            broadcast = null
             alarms.fireAlarm(alarm)
+            looper.idle()
             var waited = 0L
-            while (alerts.size == before && waited < 4_000) { pass(TICK_MS); waited += TICK_MS }
+            while (alarm.operation != null && !alarmFinished() && waited < 10_000) { pass(TICK_MS); waited += TICK_MS }
         }
         inAlarm = false
     }
+
+    private var broadcast: BroadcastReceiver.PendingResult? = null
+    fun onGoAsync(result: BroadcastReceiver.PendingResult) { broadcast = result }
+    private fun alarmFinished() = broadcast?.let { Shadow.extract<ShadowBroadcastPendingResult>(it).future.isDone } ?: true
 
     /** Midnight passes: Health Services starts the new day from zero. */
     fun newDay() { healthSteps = 0; healthSent = 0 }
@@ -307,13 +341,32 @@ object SimulatedWatch {
     fun onLockReleased() = maybeSleep()
     fun onAlert(alert: Alert) { alerts += alert }
 
-    fun onRegister(listener: SensorEventListener, sensor: Sensor, latencyMs: Long) {
+    /** Like the real thing, asking twice for the same sensor changes nothing: the old batching stays. */
+    fun onRegister(listener: SensorEventListener, sensor: Sensor, latencyMs: Long): Boolean {
+        if (sensors.any { it.listener === listener && it.sensor === sensor }) return false
         // A new listener is told the current count, but like any other reading it may sit in the batch.
-        sensors.removeAll { it.listener === listener && it.sensor === sensor }
-        sensors += Registration(listener, sensor, latencyMs).also { it.queue += counter.toFloat() to maxOf(lastStepAt, now - 1) }
+        // If another app has the sensor on, it first gets the last count that app saw, which can be old.
+        sensors += Registration(listener, sensor, latencyMs).also {
+            if (staleReading > 0) it.queue += (counter - staleReading).toFloat() to now - 60_000
+            it.queue += counter.toFloat() to maxOf(lastStepAt, now - 1)
+        }
+        return true
     }
 
-    fun onUnregister(listener: SensorEventListener) { sensors.removeAll { it.listener === listener } }
+    /** How many steps behind another app's last reading is; 0 if no other app has the sensor on. */
+    var staleReading = 0
+
+    /** Step sensors sit on the first few steps after a rest, then report them all at once. */
+    fun burst(steps: Int) {
+        counter += steps; healthSteps += steps; lastStepAt = now
+        sensors.forEach { it.queue += counter.toFloat() to now }
+    }
+
+    /** A wake-up sensor keeps the watch up only while it's calling; hanging up mid-call ends that at once. */
+    fun onUnregister(listener: SensorEventListener) {
+        sensors.removeAll { it.listener === listener }
+        if (calling === listener) { calling = null; systemHold = false; maybeSleep() }
+    }
     fun onFlush(listener: SensorEventListener) { sensors.filter { it.listener === listener }.forEach { it.flush = true } }
     fun onHealthFlush() { healthFlush = true }
     val sensorsInUse get() = sensors.size
@@ -361,11 +414,16 @@ class WatchNotifications : ShadowNotificationManager() {
     }
 }
 
+@Implements(BroadcastReceiver::class)
+class WatchBroadcasts : ShadowBroadcastReceiver() {
+    @Implementation
+    override fun goAsync(): BroadcastReceiver.PendingResult? = super.goAsync()?.also(SimulatedWatch::onGoAsync)
+}
+
 @Implements(SensorManager::class)
 class WatchSensors : ShadowSensorManager() {
     private fun add(l: SensorEventListener, s: Sensor?, latencyUs: Int): Boolean {
-        SimulatedWatch.onRegister(l, s ?: return false, latencyUs / 1_000L)
-        return true
+        return SimulatedWatch.onRegister(l, s ?: return false, latencyUs / 1_000L)
     }
 
     @Implementation

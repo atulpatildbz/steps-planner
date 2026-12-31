@@ -92,11 +92,114 @@ class AlertBehaviorTest {
     }
 
     @Test
-    fun `the watch may sleep again soon after the buzz`() {
-        watch.planBehindBy(100)
+    fun `another app's old reading doesn't finish the walk early`() {
+        watch.planBehindBy(300)
+        watch.staleReading = 90
+        val need = watch.startCatchUp()
+        watch.pass(2_000)
+        assertEquals(0, CatchUp.state.value!!.walked)
+        watch.walk(need - 1)
+        watch.pass(3_000)
+        assertEquals(0, watch.buzzes.size)
+        watch.walk(1)
+        watch.pass(3_000)
+        assertEquals(1, watch.buzzes.size)
+    }
+
+    @Test
+    fun `steps reported in a burst after a rest still finish on time`() {
+        for (left in 11..60 step 7) {
+            watch.reset()
+            watch.planBehindBy(400)
+            val need = watch.startCatchUp()
+            watch.walk(need - left)
+            watch.pass(60_000)
+            watch.burst(10)
+            val at = watch.walk(left - 10, perMinute = 200)
+            watch.pass(5_000)
+            assertTrue("with $left left", watch.buzzes.single().reachedWearerAt!! - at <= SimulatedWatch.PROMPT_MS)
+        }
+    }
+
+    @Test
+    fun `a sprint from any point still finishes on time`() {
+        for (slow in 0..900 step 60) {
+            watch.reset()
+            watch.planBehindBy(1_000)
+            val need = watch.startCatchUp()
+            watch.walk(slow, perMinute = 70)
+            val at = watch.walk(need - slow, perMinute = 240)
+            watch.pass(5_000)
+            assertTrue("sprinting after $slow", watch.buzzes.single().reachedWearerAt!! - at <= SimulatedWatch.PROMPT_MS)
+        }
+    }
+
+    @Test
+    fun `a catch-up across midnight doesn't carry yesterday's steps over`() {
+        watch.reset(hour = 23)
+        watch.planBehindBy(3_000)
+        watch.pass(50 * 60_000)
         val need = watch.startCatchUp()
         watch.walk(need / 2)
-        assertFalse("must stay awake to count", watch.asleep)
+        watch.pass(12 * 60_000)
+        watch.newDay()
+        watch.tapStop()
+        assertEquals(0, Store.todaySteps(watch.app))
+    }
+
+    @Test
+    fun `a walk the system ends doesn't block the next one`() {
+        watch.planBehindBy(500)
+        watch.startCatchUp()
+        watch.walk(50)
+        watch.killCatchUpService()
+        assertFalse(watch.walking)
+        assertEquals(0, watch.sensorsInUse)
+        assertTrue(watch.startCatchUp() > 0)
+    }
+
+    @Test
+    fun `resting mid-walk costs next to nothing`() {
+        watch.planBehindBy(1_000)
+        watch.startCatchUp()
+        watch.walk(500)
+        watch.pass(60_000)
+        watch.resetCost()
+        watch.pass(15 * 60_000)
+        assertTrue("${watch.cost}", watch.cost.wakeUps <= 2)
+    }
+
+    @Test
+    fun `giving up still counts the steps that were walked`() {
+        watch.planBehindBy(1_000)
+        val before = Store.todaySteps(watch.app)
+        watch.startCatchUp()
+        watch.walk(200)
+        watch.pass(31 * 60_000)
+        watch.pass(2_000)
+        assertFalse(watch.walking)
+        assertEquals(before + 200, Store.todaySteps(watch.app))
+        assertTrue(watch.asleep)
+    }
+
+    @Test
+    fun `giving up counts even steps the sensor was still holding`() {
+        watch.planBehindBy(100)
+        val before = Store.todaySteps(watch.app)
+        watch.startCatchUp()
+        watch.pass(15 * 60_000 - 8_000L)
+        watch.walk(10) // six seconds, two before the time runs out
+        watch.pass(5_000)
+        assertFalse(watch.walking)
+        assertEquals(before + 10, Store.todaySteps(watch.app))
+    }
+
+    @Test
+    fun `the watch sleeps through the walk and again after the buzz`() {
+        watch.planBehindBy(1_000)
+        val need = watch.startCatchUp()
+        watch.walk(need / 2)
+        assertTrue("awake mid-walk", watch.asleep)
         watch.walk(need - need / 2)
         watch.pass(10_000)
         assertTrue("still draining the battery", watch.asleep)
@@ -127,13 +230,12 @@ class AlertBehaviorTest {
     }
 
     @Test
-    fun `a forgotten catch-up gives up and lets the watch sleep`() {
+    fun `a forgotten catch-up gives up by itself and lets the watch sleep`() {
         watch.planBehindBy(100)
         watch.startCatchUp()
         watch.walk(10)
         watch.pass(16 * 60_000)
         assertTrue(watch.asleep)
-        watch.glance()
         assertFalse(watch.walking)
         assertEquals(0, watch.buzzes.size)
     }
@@ -166,11 +268,27 @@ class AlertBehaviorTest {
     @Test
     fun `muted for today stays quiet`() {
         watch.planBehindBy(0)
-        Store.setMuted(watch.app, true)
         Nudger.evaluate(watch.app)
-        watch.sitStillUntilAlarm()
+        Nudger.setMuted(watch.app, true)
+        watch.resetCost()
+        watch.pass(2 * 3_600_000L)
+        assertEquals("woke up for nothing", 0, watch.cost.wakeUps)
         watch.glance()
         assertEquals(0, watch.buzzes.size + watch.notifications.size)
+    }
+
+    @Test
+    fun `unmuting picks up from here instead of replaying what was missed`() {
+        watch.planBehindBy(0)
+        Nudger.evaluate(watch.app)
+        Nudger.setMuted(watch.app, true)
+        watch.pass(100 * 60_000) // past the 5 and 10 minute marks
+        Nudger.setMuted(watch.app, false)
+        watch.glance()
+        assertEquals(0, watch.notifications.size)
+        watch.sitStillUntilAlarm()
+        watch.pass(2_000)
+        assertEquals(listOf("Walk 15 min"), watch.notifications.map { it.title })
     }
 
     @Test

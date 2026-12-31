@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -82,7 +83,9 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(ambientObserver)
         setContent { MaterialTheme { App(ambient.value) } }
         Nudger.createChannel(this)
-        if (intent?.action == ACTION_CATCH_UP) startCatchUp()
+        // Only on a fresh tap, not when the screen is rebuilt or reopened from recents.
+        val reopened = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (intent?.action == ACTION_CATCH_UP && savedInstanceState == null && !reopened) startCatchUp()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -131,7 +134,7 @@ private fun App(ambient: Boolean) {
             val stopCounter = Health.watchCounter(c)
             try {
                 while (true) {
-                    Health.flushThen(c, 2_000) { Nudger.evaluate(c) }
+                    Health.flushThen(c, 2_000, alreadyCounting = true) { Nudger.evaluate(c) }
                     delay(60_000)
                 }
             } finally {
@@ -147,15 +150,16 @@ private fun App(ambient: Boolean) {
     var pace by remember { mutableIntStateOf(d.pace) }
     var startMin by remember { mutableStateOf<Int?>(null) } // null = now; otherwise earlier today
 
-    val catchUp by CatchUp.state.collectAsState()
+    val catchUp = CatchUp.state.collectAsState()
+    val walking by remember { derivedStateOf { catchUp.value != null } }
 
     Scaffold(timeText = { TimeText() }) {
         ScalingLazyColumn(Modifier.fillMaxWidth()) {
             // Read inside the list builder: the list only rebuilds when state read here changes.
-            @Suppress("UNUSED_EXPRESSION") tick
+            // During a walk that's just once; each step then redraws only the ring and the numbers.
+            if (!walking) @Suppress("UNUSED_EXPRESSION") tick
             val plan = Store.plan(c)
-            val progress = catchUp
-            if (progress != null) tracking(c, progress, plan?.pace ?: 100, ambient)
+            if (walking) tracking(c, { catchUp.value }, plan?.pace ?: 100, ambient)
             else if (plan != null) active(c, plan, refresh)
             else {
                 val steps = Store.todaySteps(c)
@@ -292,10 +296,11 @@ private fun ScalingLazyListScope.active(c: Context, plan: Plan, refresh: () -> U
 }
 
 /** In [ambient] the screen is dimmed and mostly black, so the ring goes grey and Stop is hidden. */
-private fun ScalingLazyListScope.tracking(c: Context, p: CatchUp.Progress, pace: Int, ambient: Boolean) {
-    val toGo = (p.need - p.walked).coerceAtLeast(0)
+private fun ScalingLazyListScope.tracking(c: Context, progress: () -> CatchUp.Progress?, pace: Int, ambient: Boolean) {
+    fun CatchUp.Progress.toGo() = (need - walked).coerceAtLeast(0)
     item { Text("Catching up", style = MaterialTheme.typography.caption1) }
     item {
+        val p = progress() ?: return@item
         Box(Modifier.size(120.dp), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(
                 progress = p.walked.toFloat() / p.need,
@@ -305,12 +310,15 @@ private fun ScalingLazyListScope.tracking(c: Context, p: CatchUp.Progress, pace:
                 trackColor = if (ambient) Color.Black else MaterialTheme.colors.onBackground.copy(alpha = 0.1f),
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(fmt(toGo.toLong()), fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text(fmt(p.toGo().toLong()), fontSize = 28.sp, fontWeight = FontWeight.Bold)
                 Text("steps to go", style = MaterialTheme.typography.caption3)
             }
         }
     }
-    item { Text("~${(toGo + pace - 1) / pace} min", style = MaterialTheme.typography.caption1) }
+    item {
+        val p = progress() ?: return@item
+        Text("~${(p.toGo() + pace - 1) / pace} min", style = MaterialTheme.typography.caption1)
+    }
     if (!ambient) item {
         Chip(
             label = { Text("Stop") },
@@ -325,7 +333,7 @@ private fun ScalingLazyListScope.controls(c: Context, muted: Boolean, refresh: (
     item {
         ToggleChip(
             checked = muted,
-            onCheckedChange = { Store.setMuted(c, it); refresh() },
+            onCheckedChange = { Nudger.setMuted(c, it); refresh() },
             label = { Text("Mute today") },
             toggleControl = { Switch(checked = muted) },
             colors = ToggleChipDefaults.toggleChipColors(),

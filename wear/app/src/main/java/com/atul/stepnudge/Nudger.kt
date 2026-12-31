@@ -55,9 +55,15 @@ object Nudger {
         }
         Store.saveNudgeState(c, st)
 
-        // Wake up exactly when sitting still would cross the next mark.
-        val next = plan.timeOfLevel(steps, s.level + 1)
+        // Wake up exactly when sitting still would cross the next mark, if there's anything to say then.
+        val next = if (st.muted) null else plan.timeOfLevel(steps, s.level + 1)
         if (next == null) cancelAlarm(c) else scheduleAlarm(c, maxOf(next, now + 60_000))
+    }
+
+    fun setMuted(c: Context, muted: Boolean) {
+        evaluate(c) // while still muted, so marks crossed in the meantime don't all buzz on unmuting
+        Store.setMuted(c, muted)
+        evaluate(c) // sets or cancels the alarm
     }
 
     fun notifyCaughtUp(c: Context) = notify(c, "Caught up!", "You're back on track.")
@@ -78,9 +84,10 @@ object Nudger {
         if (ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) return
-        // Keeps the watch awake until the buzz has played, whoever called us; lets go by itself.
+        // Keeps the watch awake until the system has the alert, whoever called us; lets go by itself.
+        // From there the system holds the watch awake for the buzz.
         c.getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "stepnudge:buzz").acquire(5_000)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "stepnudge:buzz").acquire(1_000)
         val nm = NotificationManagerCompat.from(c)
         createChannel(c)
         val open = PendingIntent.getActivity(

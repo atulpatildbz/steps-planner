@@ -38,17 +38,19 @@ object Store {
     }
 
     private fun localNow() = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(ZoneId.systemDefault())
-    private fun today() = localNow().toLocalDate().toString()
+    fun today() = localNow().toLocalDate().toString()
 
     /** Today's count is whatever the latest reading says; a reading can correct an earlier one downwards. */
-    fun saveSteps(c: Context, steps: Long) {
-        prefs(c).edit()
-            .putLong("steps", steps)
-            .putLong("stepsAt", System.currentTimeMillis())
-            .putString("stepsDate", today())
-            .putString("log", appendLog(log(c), localNow().toLocalTime().toSecondOfDay() / 60, steps))
-            .apply()
-    }
+    fun saveSteps(c: Context, steps: Long) = prefs(c).edit().putSteps(c, steps).apply()
+
+    private fun SharedPreferences.Editor.putSteps(c: Context, steps: Long) = this
+        .putLong("steps", steps)
+        .putLong("stepsAt", System.currentTimeMillis())
+        .putString("stepsDate", today())
+        .putString("log", appendLog(log(c), localNow().toLocalTime().toSecondOfDay() / 60, steps))
+
+    /** A Health Services total, as of [end] (ms since boot). */
+    private class Batch(val steps: Long, val end: Long)
 
     /**
      * A batch from Health Services: the same count the watch face shows, as of [endMs] (ms since boot).
@@ -59,54 +61,68 @@ object Store {
         val p = prefs(c)
         val day = Instant.ofEpochMilli(bootedAt() + endMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
         if (day != today()) return
-        if (batchToday(c) != null && p.getLong("batchBoot", 0).sameBoot() && endMs < p.getLong("batchEnd", 0)) return
-        p.edit()
+        if (endMs < (batchThisBoot(c)?.end ?: 0)) return
+        val e = p.edit()
             .putLong("batchSteps", steps)
             .putLong("batchEnd", endMs)
             .putLong("batchBoot", bootedAt())
             .putString("batchDate", today())
-            .apply()
-        saveSteps(c, steps)
         // The sensor may have been read just before this batch landed; see if they now line up.
-        if (p.getLong("counterBoot", 0).sameBoot()) {
-            syncCounter(c, p.getLong("counter", 0), p.getLong("counterAt", 0), p.getLong("counterReadAt", 0))
-        }
+        val synced = p.getLong("counterBoot", 0).sameBoot() && e.sync(
+            c, p.getLong("counter", 0), p.getLong("counterAt", 0), p.getLong("counterReadAt", 0), Batch(steps, endMs), steps,
+        )
+        if (!synced) e.putSteps(c, steps)
+        e.apply()
     }
 
     /** Today's latest Health Services count, or null if none has arrived since midnight. */
     private fun batchToday(c: Context): Long? =
         prefs(c).takeIf { it.getString("batchDate", null) == today() }?.getLong("batchSteps", 0)
 
+    /** The same, but only if its timing can be compared with the counter's. */
+    private fun batchThisBoot(c: Context): Batch? = prefs(c)
+        .takeIf { it.getString("batchDate", null) == today() && it.getLong("batchBoot", 0).sameBoot() }
+        ?.let { Batch(it.getLong("batchSteps", 0), it.getLong("batchEnd", 0)) }
+
     /**
      * Health Services hands steps over in batches, so its count can lag the watch face by minutes.
      * The raw step counter (steps since boot) is always live. Its last step was at [counterAt] and none
      * came before we read it at [readAt] (both ms since boot), so a batch ending in that window counts
      * exactly the same steps: we pair the two, and between batches add the counter's steps since then.
+     * Returns whether today's count is now up to date.
      */
-    fun syncCounter(c: Context, counter: Long, counterAt: Long, readAt: Long = SystemClock.elapsedRealtime()) {
+    fun syncCounter(c: Context, counter: Long, counterAt: Long, readAt: Long = SystemClock.elapsedRealtime()): Boolean {
         val p = prefs(c)
-        p.edit()
+        // Not a step since we last looked, earlier today: whatever we knew then still stands.
+        val unmoved = hasStepsToday(c) && p.getString("counterDate", null) == today() &&
+            p.getLong("counterBoot", 0).sameBoot() && p.getLong("counter", -1) == counter
+        val e = p.edit()
+            .putString("counterDate", today())
             .putLong("counter", counter)
             .putLong("counterAt", counterAt)
             .putLong("counterReadAt", readAt)
             .putLong("counterBoot", bootedAt())
-            .apply()
-        val batchHasLatestStep = p.getString("batchDate", null) == today() && p.getLong("batchBoot", 0).sameBoot() &&
-            p.getLong("batchEnd", 0) in (counterAt - 1_000)..(readAt + 1_000)
-        if (batchHasLatestStep) {
-            p.edit()
-                .putLong("pairedSteps", p.getLong("batchSteps", 0))
-                .putLong("pairedCounter", counter)
-                .putString("pairedDate", today())
-                .apply()
-            return saveSteps(c, p.getLong("batchSteps", 0)) // marks the count as just checked
+        return e.sync(c, counter, counterAt, readAt, batchThisBoot(c), batchToday(c)).also { e.apply() } || unmoved
+    }
+
+    private fun SharedPreferences.Editor.sync(
+        c: Context, counter: Long, counterAt: Long, readAt: Long, batch: Batch?, batchToday: Long?,
+    ): Boolean {
+        if (batch != null && batch.end in (counterAt - 1_000)..(readAt + 1_000)) {
+            putLong("pairedSteps", batch.steps)
+            putLong("pairedCounter", counter)
+            putLong("pairedBoot", bootedAt())
+            putString("pairedDate", today())
+            putSteps(c, batch.steps) // marks the count as just checked
+            return true
         }
+        val p = prefs(c)
         val pairedCounter = p.getLong("pairedCounter", -1)
-        // A smaller counter means the watch rebooted since the pairing.
-        if (p.getString("pairedDate", null) == today() && pairedCounter in 0..counter) {
-            // Never below Health Services' own count, in case the counter reading is older than its batch.
-            saveSteps(c, maxOf(p.getLong("pairedSteps", 0) + counter - pairedCounter, batchToday(c) ?: 0))
-        }
+        // The counter restarts from zero on reboot, so a pairing only holds within one boot.
+        if (p.getString("pairedDate", null) != today() || !p.getLong("pairedBoot", 0).sameBoot() || pairedCounter !in 0..counter) return false
+        // Never below Health Services' own count, in case the counter reading is older than its batch.
+        putSteps(c, maxOf(p.getLong("pairedSteps", 0) + counter - pairedCounter, batchToday ?: 0))
+        return true
     }
 
     private fun bootedAt() = System.currentTimeMillis() - SystemClock.elapsedRealtime()
@@ -116,15 +132,17 @@ object Store {
 
     /**
      * Today's step count over time, as "minute:steps;…", so a plan can start in the past.
-     * Steps only change while walking, so the last entry before a time is the count at that time.
+     * Steps only change while walking, so the last entry before a time is the count at that time,
+     * and one entry a minute is all it takes.
      */
     private fun log(c: Context): String =
         if (hasStepsToday(c)) prefs(c).getString("log", "")!! else ""
 
     private fun appendLog(log: String, minute: Int, steps: Long): String {
-        val last = log.substringAfterLast(';').substringAfter(':').toLongOrNull()
-        if (last == steps) return log
-        return if (log.isEmpty()) "$minute:$steps" else "$log;$minute:$steps"
+        val last = log.substringAfterLast(';')
+        if (last.substringAfter(':').toLongOrNull() == steps) return log
+        val before = if (last.startsWith("$minute:")) log.dropLast(last.length).removeSuffix(";") else log
+        return if (before.isEmpty()) "$minute:$steps" else "$before;$minute:$steps"
     }
 
     /** Steps as of [minuteOfDay] today, or 0 if nothing was logged by then. */
@@ -184,11 +202,14 @@ object Store {
         )
     }
 
-    fun saveNudgeState(c: Context, s: NudgeState) = prefs(c).edit()
-        .putInt("lastLevel", s.lastLevel)
-        .putBoolean("goalSent", s.goalSent)
-        .putBoolean("unreachableSent", s.unreachableSent)
-        .apply()
+    fun saveNudgeState(c: Context, s: NudgeState) {
+        if (s == nudgeState(c)) return
+        prefs(c).edit()
+            .putInt("lastLevel", s.lastLevel)
+            .putBoolean("goalSent", s.goalSent)
+            .putBoolean("unreachableSent", s.unreachableSent)
+            .apply()
+    }
 
     /** Muting lasts for the rest of today only. */
     fun setMuted(c: Context, muted: Boolean) =

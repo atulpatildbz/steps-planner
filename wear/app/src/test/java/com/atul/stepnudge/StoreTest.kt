@@ -81,6 +81,38 @@ class StoreTest {
     }
 
     @Test
+    fun `a counter that hasn't moved means the count still stands`() {
+        Store.saveSteps(c, 800)
+        assertFalse("never paired, so ask Health Services", Store.syncCounter(c, 5_000, watch.now))
+        watch.pass(hour)
+        assertTrue(Store.syncCounter(c, 5_000, watch.now))
+        assertEquals(800, today)
+        assertFalse("moved since", Store.syncCounter(c, 5_010, watch.now))
+        watch.pass(12 * hour)
+        assertFalse("a new day", Store.syncCounter(c, 5_010, watch.now))
+        assertEquals(0, today)
+    }
+
+    @Test
+    fun `after a reboot the old pairing is dropped even once the counter has overtaken it`() {
+        Store.saveBatch(c, 1_000, watch.now)
+        Store.syncCounter(c, 200, watch.now)
+        c.getSharedPreferences("nudge", 0).edit().putLong("pairedBoot", -3_600_000).apply() // paired before a reboot
+        watch.pass(60_000)
+        assertFalse(Store.syncCounter(c, 300, watch.now)) // 300 steps since the reboot, not 100 since the pairing
+        assertEquals(1_000, today)
+    }
+
+    @Test
+    fun `the log stays small on a long walk`() {
+        for (i in 1..1_000) { Store.saveSteps(c, i.toLong()); watch.pass(600) }
+        assertEquals(100, Store.stepsAtMinute(c, 12 * 60))
+        assertEquals(1_000, Store.stepsAtMinute(c, 12 * 60 + 10))
+        val log = c.getSharedPreferences("nudge", 0).getString("log", "")!!
+        assertTrue("${log.length} characters", log.length < 120)
+    }
+
+    @Test
     fun `midnight clears the count, the plan and the mute, but not the defaults`() {
         watch.planBehindBy(100)
         Store.setMuted(c, true)

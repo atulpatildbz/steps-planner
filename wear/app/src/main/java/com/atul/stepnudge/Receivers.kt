@@ -9,13 +9,13 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val c = context.applicationContext
         if (intent.action == ACTION_MUTE) {
-            Store.setMuted(c, true)
+            Nudger.setMuted(c, true)
             NotificationManagerCompat.from(c).cancelAll()
             return
         }
         // Pull in any batched steps first, so we don't nudge someone who's already walking.
         val pending = goAsync()
-        Health.flushThen(c, 3_000) {
+        Health.quickFlushThen(c, 3_000) {
             Nudger.evaluate(c)
             pending.finish()
         }

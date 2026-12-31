@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 /** What the screens show and what the buttons do, wrist up. */
 @RunWith(RobolectricTestRunner::class)
@@ -172,6 +173,20 @@ class ScreenTest {
         watch.runCatchUpService()
         ui.waitForIdle()
         sees("Catching up")
+    }
+
+    @Test
+    fun `a recreated screen doesn't start the walk again`() {
+        watch.planBehindBy(500)
+        open(MainActivity.ACTION_CATCH_UP)
+        watch.pass(2_000)
+        watch.runCatchUpService()
+        ui.waitForIdle()
+        watch.tapStop()
+        app.recreate()
+        watch.pass(2_000)
+        assertNull(shadowOf(c).nextStartedService)
+        assertFalse(watch.walking)
     }
 
     @Test

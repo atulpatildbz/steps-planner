@@ -14,6 +14,9 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1"
+        // The app is in English only, and only runs on real watches: leave out what the libraries bring for others.
+        resourceConfigurations += "en"
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
 
     buildTypes {
@@ -27,6 +30,9 @@ android {
     }
 
     buildFeatures { compose = true }
+    packaging {
+        resources.excludes += listOf("kotlin/**", "META-INF/*.version", "META-INF/*.kotlin_module", "META-INF/**/LICENSE.txt", "DebugProbesKt.bin")
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

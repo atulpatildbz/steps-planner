@@ -1,11 +1,12 @@
 package com.atul.stepnudge
 
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** What the app costs the battery in everyday situations. */
+/** Keeps the app cheap: how long it keeps the watch awake in everyday situations, wake-ups included. */
 @RunWith(RobolectricTestRunner::class)
 class CostTest {
     private val watch = SimulatedWatch
@@ -15,16 +16,29 @@ class CostTest {
         Health.register(watch.app)
     }
 
-    private fun report(name: String) = println("COST $name: ${watch.cost}")
+    private fun costsAtMost(seconds: Double, name: String) {
+        println("COST $name: ${watch.cost}")
+        assertTrue("$name: ${watch.cost}", watch.cost.totalAwakeMs <= seconds * 1_000)
+    }
 
     @Test
-    fun `a 10-minute catch-up`() {
+    fun `a 10-minute catch-up costs seconds, not minutes`() {
         watch.planBehindBy(1_000)
         val need = watch.startCatchUp()
         watch.resetCost()
         watch.walk(need)
         watch.pass(10_000)
-        report("catch-up of $need")
+        costsAtMost(8.0, "catch-up of $need") // was 607 s when it held the watch awake
+    }
+
+    @Test
+    fun `a 1-minute catch-up`() {
+        watch.planBehindBy(100)
+        val need = watch.startCatchUp()
+        watch.resetCost()
+        watch.walk(need)
+        watch.pass(10_000)
+        costsAtMost(6.0, "catch-up of $need")
     }
 
     @Test
@@ -34,7 +48,7 @@ class CostTest {
         watch.resetCost()
         watch.walk(3_000)
         watch.pass(10 * 60_000)
-        report("3000 steps, plan")
+        costsAtMost(2.5, "3000 steps, plan")
     }
 
     @Test
@@ -43,15 +57,16 @@ class CostTest {
         watch.resetCost()
         watch.walk(3_000)
         watch.pass(10 * 60_000)
-        report("3000 steps, no plan")
+        costsAtMost(2.5, "3000 steps, no plan")
     }
 
     @Test
     fun `sitting still for the rest of the plan`() {
         watch.planBehindBy(0)
+        watch.sendHealthBatch()
         Nudger.evaluate(watch.app)
         watch.resetCost()
         watch.pass(7 * 3_600_000L)
-        report("sitting still 7 h")
+        costsAtMost(14.5, "sitting still 7 h") // eight nudges, each holding the watch for its buzz
     }
 }

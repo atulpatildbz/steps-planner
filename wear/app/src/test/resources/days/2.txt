@@ -1,21 +1,22 @@
-10252|catch-up|566
-15418|catch-up|632
-15856|catch-up|6
-21233|catch-up|777
-28498|catch-up|783
-32107|catch-up|62
+10243|catch-up|564
+15402|catch-up|628
+15836|catch-up|8
+21211|catch-up|775
+28469|catch-up|782
+32078|catch-up|62
 6294|Walk 5 min|503 steps to catch up · 1,813 / 9,000
 8286|Walk 10 min|1,002 steps to catch up · 1,907 / 9,000
-10534|Caught up!|You're back on track.
-12354|Walk 5 min|503 steps to catch up · 3,383 / 9,000
-13586|Walk 5 min|503 steps to catch up · 3,702 / 9,000
-15845|Caught up!|You're back on track.
-15861|Caught up!|You're back on track.
-20101|Walk 5 min|503 steps to catch up · 5,390 / 9,000
-21782|Caught up!|You're back on track.
-23548|Walk 5 min|503 steps to catch up · 6,283 / 9,000
-27582|Walk 5 min|503 steps to catch up · 7,328 / 9,000
-29014|Caught up!|You're back on track.
-32144|Caught up!|You're back on track.
-35160|Goal reached|9,538 steps today. Nice.
-0|end|10152 walked, 10152 counted, 14 buzzes
+10523|Caught up!|You're back on track.
+12346|Walk 5 min|503 steps to catch up · 3,381 / 9,000
+13578|Walk 5 min|503 steps to catch up · 3,700 / 9,000
+15826|Caught up!|You're back on track.
+15843|Caught up!|You're back on track.
+20086|Walk 5 min|503 steps to catch up · 5,386 / 9,000
+21759|Caught up!|You're back on track.
+23525|Walk 5 min|503 steps to catch up · 6,277 / 9,000
+27558|Walk 5 min|503 steps to catch up · 7,322 / 9,000
+28985|Caught up!|You're back on track.
+32114|Caught up!|You're back on track.
+32379|Goal out of reach|Re-plan with a later time or lower target, or mute today.
+35131|Goal reached|9,531 steps today. Nice.
+0|end|10145 walked, 10145 counted, 15 buzzes

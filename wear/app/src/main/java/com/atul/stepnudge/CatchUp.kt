@@ -1,5 +1,6 @@
 package com.atul.stepnudge
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,9 +13,12 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
+import android.view.Display
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -46,14 +50,30 @@ object CatchUp {
     }
 }
 
+/**
+ * Counts the walk without keeping the watch awake.
+ *
+ * With the screen off, the step sensor collects steps by itself while the processor sleeps. We ask it to wake us
+ * at the earliest moment the goal could be reached if you broke into a sprint, then ask again with what's left, so
+ * a long walk takes a dozen short wake-ups. With the screen lit we count live. Standing still costs nothing.
+ */
 class CatchUpService : Service(), SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
-    private var wake: PowerManager.WakeLock? = null
+    private lateinit var sensors: SensorManager
+    private lateinit var wake: PowerManager.WakeLock
+    private var sensor: Sensor? = null
     private var baseline = -1f
+    private var startedAt = 0L // ms since boot
+    private var startDay = ""
     private var need = 0
+    private var walked = 0
     private var startSteps = 0L
     private var lastNotified = 0
     private var running = false
+    private var givingUp = false // listening again would let the watch sleep before we're done
+    private var deadline = 0L // ms since boot
+    private var live = false
+    private var latencyMs = 0L
 
     override fun onBind(intent: Intent?) = null
 
@@ -63,51 +83,114 @@ class CatchUpService : Service(), SensorEventListener {
         running = true
         need = intent?.getIntExtra("need", 0) ?: 0
         startSteps = Store.todaySteps(this)
+        startedAt = SystemClock.elapsedRealtime()
+        startDay = Store.today()
         ServiceCompat.startForeground(this, NOTIF_ID, progressNotification(need), ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
 
-        // Give up after 3x the expected walk (min 15 min) so a forgotten catch-up can't drain the battery.
+        // Give up after 3x the expected walk (min 15 min) so a forgotten catch-up doesn't linger.
         val maxMs = maxOf(15, need * 3 / (Store.plan(this)?.pace ?: 100)) * 60_000L
-        // Keeps the sensor delivering with the screen off; released the moment we're done.
-        wake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "stepnudge:catchup").apply { acquire(maxMs) }
-        val sm = getSystemService(SensorManager::class.java)
-        sm.registerListener(this, sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER), SensorManager.SENSOR_DELAY_NORMAL, 2_000_000)
-        handler.postDelayed({ finish(done = false) }, maxMs)
+        deadline = startedAt + maxMs
+        getSystemService(AlarmManager::class.java)
+            .set(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, "stepnudge:give-up", giveUp, handler)
+
+        wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "stepnudge:catchup")
+        wake.setReferenceCounted(false)
+        sensors = getSystemService(SensorManager::class.java)
+        sensor = sensors.getDefaultSensor(Sensor.TYPE_STEP_COUNTER, true)
+        if (sensor == null) { // no sensor that can wake us, so stay awake for the walk
+            sensor = sensors.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+            wake.acquire(maxMs)
+        }
+        getSystemService(DisplayManager::class.java).registerDisplayListener(screen, handler)
         CatchUp.state.value = CatchUp.Progress(0, need)
+        listen()
         return START_NOT_STICKY
     }
 
+    /** Collects the steps the sensor is still holding first, so they count. */
+    private val giveUp = AlarmManager.OnAlarmListener {
+        stayAwake()
+        givingUp = true
+        sensors.flush(this)
+        handler.postDelayed({ finish(done = false) }, 500)
+    }
+
+    private val screen = object : DisplayManager.DisplayListener {
+        override fun onDisplayChanged(displayId: Int) { if (running && !givingUp && live != screenLit()) listen() }
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+    }
+
+    /** Also true for an always-on display, which shows the walk too. */
+    private fun screenLit() =
+        getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).state != Display.STATE_OFF
+
+    /** The longest the sensor may hold steps back without risking a late finish. */
+    private fun allowedLatency() = if (live) LIVE_MS else maxOf(LIVE_MS, (need - walked - HELD_BACK) * 1_000L / SPRINT_PER_SEC)
+
+    /** (Re)starts the sensor. The counter runs since boot, so no steps are lost in between. */
+    private fun listen() {
+        live = screenLit()
+        latencyMs = allowedLatency()
+        stayAwake()
+        sensors.unregisterListener(this)
+        sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, (latencyMs * 1_000).toInt())
+        if (live || baseline < 0) sensors.flush(this) // hand over the current count straight away
+        if (sensor!!.isWakeUpSensor) wake.release() // the sensor wakes us from here
+    }
+
+    /** The sensor only holds the watch awake while it's registered and calling us, so cover the gaps ourselves. */
+    private fun stayAwake() { if (sensor!!.isWakeUpSensor) wake.acquire(AWAKE_MS) }
+
     override fun onSensorChanged(e: SensorEvent) {
         if (!running) return
-        if (baseline < 0) baseline = e.values[0]
-        val walked = (e.values[0] - baseline).toInt()
+        val at = e.timestamp / 1_000_000
+        // Readings from before the start only set the starting point; the first can be another app's old one.
+        if (baseline < 0 || at <= startedAt) baseline = maxOf(baseline, e.values[0])
+        if (at > deadline) return finish(done = false)
+        walked = (e.values[0] - baseline).toInt()
         CatchUp.state.value = CatchUp.Progress(walked, need)
         if (walked >= need) return finish(done = true)
-        if (walked - lastNotified >= 100) {
+        if (live && walked - lastNotified >= 100) { // no one sees it while the screen is off
             lastNotified = walked
-            NotificationManagerCompat.from(this).notify(NOTIF_ID, progressNotification(need - walked))
+            progressNotification(need - walked) // posts itself
+        }
+        // Steps arrive one call each; look again once, after the whole batch.
+        if (latencyMs > allowedLatency() && !handler.hasCallbacks(relisten)) {
+            stayAwake()
+            handler.post(relisten)
         }
     }
+
+    private val relisten = Runnable { if (running && !givingUp) listen() }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     private fun finish(done: Boolean) {
         if (!running) return stopSelf()
         running = false
-        getSystemService(SensorManager::class.java).unregisterListener(this)
+        // Before anything else: with the screen off, letting go of the sensor lets the watch sleep, buzz unsent.
+        stayAwake()
+        sensors.unregisterListener(this)
         handler.removeCallbacksAndMessages(null)
+        getSystemService(AlarmManager::class.java).cancel(giveUp)
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(screen)
 
         // Count the walk straight away rather than waiting for Health Services' next batch.
-        val walked = CatchUp.state.value?.walked ?: 0
-        if (walked > 0) Store.saveSteps(this, maxOf(startSteps + walked, Store.todaySteps(this)))
+        if (walked > 0 && startDay == Store.today()) Store.saveSteps(this, maxOf(startSteps + walked, Store.todaySteps(this)))
         CatchUp.state.value = null
 
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
         if (done) Nudger.notifyCaughtUp(this)
         Nudger.evaluate(this)
-        // Last: with the screen off the watch sleeps as soon as this goes, holding the buzz until the next wrist raise.
-        wake?.takeIf { it.isHeld }?.release()
+        if (wake.isHeld) wake.release()
+    }
+
+    /** If the system ends the service, don't leave the app thinking a walk is still on. */
+    override fun onDestroy() {
+        if (running) finish(done = false)
+        super.onDestroy()
     }
 
     private var notif: NotificationCompat.Builder? = null
@@ -122,7 +205,7 @@ class CatchUpService : Service(), SensorEventListener {
         val status = Status.Builder().addTemplate(text).build()
         notif?.let {
             it.setContentText(text)
-            ongoing?.update(this, status)
+            ongoing?.update(this, status) // also posts the notification
             return it.build()
         }
         NotificationManagerCompat.from(this).createNotificationChannel(
@@ -153,5 +236,12 @@ class CatchUpService : Service(), SensorEventListener {
         const val ACTION_STOP = "com.atul.stepnudge.STOP_CATCH_UP"
         private const val CHANNEL = "catchup"
         private const val NOTIF_ID = 2
+        /** How often steps arrive when it matters: with the screen on, and near the finish. */
+        private const val LIVE_MS = 2_000L
+        /** Faster than anyone keeps up, so the sensor always wakes us before the goal, never after. */
+        private const val SPRINT_PER_SEC = 4
+        /** Slack for the first steps after a rest, which sensors sit on and then report all at once. */
+        private const val HELD_BACK = 5
+        private const val AWAKE_MS = 1_000L
     }
 }

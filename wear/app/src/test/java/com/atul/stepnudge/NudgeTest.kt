@@ -116,7 +116,7 @@ class NudgeTest {
     fun `Mute today on a nudge silences the rest of the day only`() {
         start()
         AlarmReceiver().onReceive(c, Intent(AlarmReceiver.ACTION_MUTE))
-        watch.sitStillUntilAlarm()
+        watch.pass(2 * 3_600_000L)
         watch.glance()
         assertEquals(0, watch.notifications.size)
         watch.pass(12 * 3_600_000L)

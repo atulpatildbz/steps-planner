@@ -1,4 +1,4 @@
 3183|catch-up|473
-3473|Caught up!|You're back on track.
-22482|Goal reached|8,068 steps today. Nice.
+3472|Caught up!|You're back on track.
+22480|Goal reached|8,068 steps today. Nice.
 0|end|9379 walked, 9379 counted, 2 buzzes

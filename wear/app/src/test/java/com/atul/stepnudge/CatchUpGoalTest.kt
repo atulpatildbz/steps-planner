@@ -40,7 +40,7 @@ class CatchUpGoalTest(private val goal: Int, private val pace: Int, private val 
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{0} steps at {1} a minute, glancing every {2} steps")
         fun walks() = listOf(20, 100, 350, 1_000).flatMap { goal ->
-            listOf(60, 100, 130).flatMap { pace -> listOf(0, 75).map { arrayOf<Any>(goal, pace, it) } }
+            listOf(60, 100, 130, 200, 240).flatMap { pace -> listOf(0, 75).map { arrayOf<Any>(goal, pace, it) } }
         }
     }
 }
