@@ -27,6 +27,7 @@ android {
     }
 
     buildFeatures { compose = true }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -44,4 +45,8 @@ dependencies {
     implementation("androidx.wear:wear:1.3.0") // ambient mode, so a catch-up stays on screen
     implementation("androidx.wear:wear-ongoing:1.0.0")
     implementation("com.google.guava:guava:31.1-android") // already pulled in by Health Services; R8 strips unused parts
+
+    // Tests run on the computer against a simulated watch; see SimulatedWatch.kt.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

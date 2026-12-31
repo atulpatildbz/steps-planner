@@ -96,7 +96,6 @@ class CatchUpService : Service(), SensorEventListener {
         running = false
         getSystemService(SensorManager::class.java).unregisterListener(this)
         handler.removeCallbacksAndMessages(null)
-        wake?.takeIf { it.isHeld }?.release()
 
         // Count the walk straight away rather than waiting for Health Services' next batch.
         val walked = CatchUp.state.value?.walked ?: 0
@@ -107,6 +106,8 @@ class CatchUpService : Service(), SensorEventListener {
         stopSelf()
         if (done) Nudger.notifyCaughtUp(this)
         Nudger.evaluate(this)
+        // Last: with the screen off the watch sleeps as soon as this goes, holding the buzz until the next wrist raise.
+        wake?.takeIf { it.isHeld }?.release()
     }
 
     private var notif: NotificationCompat.Builder? = null

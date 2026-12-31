@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.app.NotificationCompat
@@ -77,6 +78,9 @@ object Nudger {
         if (ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) return
+        // Keeps the watch awake until the buzz has played, whoever called us; lets go by itself.
+        c.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "stepnudge:buzz").acquire(5_000)
         val nm = NotificationManagerCompat.from(c)
         createChannel(c)
         val open = PendingIntent.getActivity(
