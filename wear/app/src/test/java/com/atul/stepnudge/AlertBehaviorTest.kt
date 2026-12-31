@@ -135,6 +135,19 @@ class AlertBehaviorTest {
     }
 
     @Test
+    fun `a whole day's steps in one go still finishes on time`() {
+        watch.planBehindBy(12_000, target = 100_000)
+        val need = watch.startCatchUp()
+        assertTrue("asked for $need", need > 11_900)
+        watch.walk(need - 1, 120)
+        assertEquals("early buzzes", 0, watch.buzzes.size)
+        val reachedAt = watch.walk(1, 120)
+        watch.walk(200, 120)
+        val delay = watch.buzzes.single().reachedWearerAt!! - reachedAt
+        assertTrue("buzz came $delay ms after the goal", delay in 0..SimulatedWatch.PROMPT_MS)
+    }
+
+    @Test
     fun `a catch-up across midnight doesn't carry yesterday's steps over`() {
         watch.reset(hour = 23)
         watch.planBehindBy(3_000)

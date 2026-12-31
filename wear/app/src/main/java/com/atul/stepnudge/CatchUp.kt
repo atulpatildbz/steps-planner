@@ -126,7 +126,8 @@ class CatchUpService : Service(), SensorEventListener {
         getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).state != Display.STATE_OFF
 
     /** The longest the sensor may hold steps back without risking a late finish. */
-    private fun allowedLatency() = if (live) LIVE_MS else maxOf(LIVE_MS, (need - walked - HELD_BACK) * 1_000L / SPRINT_PER_SEC)
+    private fun allowedLatency() = if (live) LIVE_MS
+        else ((need - walked - HELD_BACK) * 1_000L / SPRINT_PER_SEC).coerceIn(LIVE_MS, MAX_LATENCY_MS)
 
     /** (Re)starts the sensor. The counter runs since boot, so no steps are lost in between. */
     private fun listen() {
@@ -243,5 +244,6 @@ class CatchUpService : Service(), SensorEventListener {
         /** Slack for the first steps after a rest, which sensors sit on and then report all at once. */
         private const val HELD_BACK = 5
         private const val AWAKE_MS = 1_000L
+        private const val MAX_LATENCY_MS = 30 * 60_000L // in µs it has to fit an Int, or Android ignores the request
     }
 }

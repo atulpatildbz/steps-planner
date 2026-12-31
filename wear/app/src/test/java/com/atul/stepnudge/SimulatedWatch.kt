@@ -423,6 +423,7 @@ class WatchBroadcasts : ShadowBroadcastReceiver() {
 @Implements(SensorManager::class)
 class WatchSensors : ShadowSensorManager() {
     private fun add(l: SensorEventListener, s: Sensor?, latencyUs: Int): Boolean {
+        if (latencyUs < 0) return false // Android only logs an error and never sends a reading
         return SimulatedWatch.onRegister(l, s ?: return false, latencyUs / 1_000L)
     }
 
