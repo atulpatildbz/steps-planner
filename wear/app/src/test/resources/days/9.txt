@@ -1,0 +1,5 @@
+15672|catch-up|1114
+8717|Walk 5 min|501 steps to catch up · 541 / 3,000
+14388|Walk 10 min|1,001 steps to catch up · 541 / 3,000
+16224|Caught up!|You're back on track.
+0|end|2803 walked, 2803 counted, 3 buzzes

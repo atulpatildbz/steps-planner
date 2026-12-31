@@ -1,0 +1,4 @@
+14284|catch-up|240
+14426|Caught up!|You're back on track.
+31941|Goal reached|5,551 steps today. Nice.
+0|end|6163 walked, 6163 counted, 2 buzzes

@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 
 /** Today's plan. The ideal line runs from (anchorTime, anchorSteps) to (endTime, target) and never moves. */
@@ -38,7 +36,9 @@ object Store {
         prefs(c).registerOnSharedPreferenceChangeListener(l)
         return { prefs(c).unregisterOnSharedPreferenceChangeListener(l) }
     }
-    private fun today() = LocalDate.now().toString()
+
+    private fun localNow() = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(ZoneId.systemDefault())
+    private fun today() = localNow().toLocalDate().toString()
 
     /** Today's count is whatever the latest reading says; a reading can correct an earlier one downwards. */
     fun saveSteps(c: Context, steps: Long) {
@@ -46,7 +46,7 @@ object Store {
             .putLong("steps", steps)
             .putLong("stepsAt", System.currentTimeMillis())
             .putString("stepsDate", today())
-            .putString("log", appendLog(log(c), LocalTime.now().toSecondOfDay() / 60, steps))
+            .putString("log", appendLog(log(c), localNow().toLocalTime().toSecondOfDay() / 60, steps))
             .apply()
     }
 

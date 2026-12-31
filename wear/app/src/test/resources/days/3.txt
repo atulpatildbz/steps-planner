@@ -1,0 +1,13 @@
+7017|catch-up|653
+11451|catch-up|383
+24079|catch-up|953
+32470|catch-up|292
+6377|Walk 5 min|502 steps to catch up · 1,160 / 7,000
+7345|Caught up!|You're back on track.
+10833|Walk 5 min|502 steps to catch up · 2,085 / 7,000
+11696|Caught up!|You're back on track.
+22174|Walk 5 min|502 steps to catch up · 4,439 / 7,000
+24594|Caught up!|You're back on track.
+32682|Caught up!|You're back on track.
+32682|Goal reached|7,037 steps today. Nice.
+0|end|7884 walked, 7884 counted, 8 buzzes

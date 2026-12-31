@@ -1,0 +1,20 @@
+2466|catch-up|149
+5519|catch-up|1051
+24936|catch-up|405
+26592|catch-up|481
+29973|catch-up|933
+33821|catch-up|684
+2547|Caught up!|You're back on track.
+4043|Walk 5 min|502 steps to catch up · 964 / 10,000
+5387|Walk 10 min|1,002 steps to catch up · 964 / 10,000
+6137|Caught up!|You're back on track.
+22827|Walk 5 min|502 steps to catch up · 6,678 / 10,000
+24171|Walk 10 min|1,002 steps to catch up · 6,678 / 10,000
+25186|Caught up!|You're back on track.
+26961|Caught up!|You're back on track.
+28816|Walk 5 min|502 steps to catch up · 8,500 / 10,000
+30449|Caught up!|You're back on track.
+31910|Walk 5 min|502 steps to catch up · 9,441 / 10,000
+34122|Goal reached|10,077 steps today. Nice.
+34144|Caught up!|You're back on track.
+0|end|10161 walked, 10161 counted, 13 buzzes

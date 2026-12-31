@@ -1,18 +1,17 @@
 package com.atul.stepnudge
 
 import android.app.NotificationManager
-import androidx.health.services.client.data.DataPointContainer
-import androidx.health.services.client.data.DataType
-import androidx.health.services.client.data.IntervalDataPoint
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 class AlertBehaviorTest {
@@ -26,7 +25,7 @@ class AlertBehaviorTest {
     fun `simulator - an alert sent once the watch may sleep waits for a wrist raise`() {
         watch.systemCall {}
         assertTrue(watch.asleep)
-        watch.onAlert(SimulatedWatch.Alert("late", null, null))
+        watch.onAlert(SimulatedWatch.Alert("late", null, null, null))
         watch.pass(600_000)
         assertEquals(0, watch.notifications.size)
         watch.glance()
@@ -48,6 +47,24 @@ class AlertBehaviorTest {
         watch.pass(3_600_000)
         Store.saveSteps(watch.app, 2)
         assertEquals(3_600_000, Store.stepsAt(watch.app) - before)
+    }
+
+    @Test
+    fun `simulator - a sleeping watch gets steps only from a wake-up sensor`() {
+        val sm = watch.app.getSystemService(SensorManager::class.java)
+        val got = mutableMapOf(false to 0, true to 0)
+        for (wakeUp in listOf(false, true)) {
+            val l = object : SensorEventListener {
+                override fun onSensorChanged(e: SensorEvent) { got[wakeUp] = got[wakeUp]!! + 1 }
+                override fun onAccuracyChanged(s: Sensor?, a: Int) = Unit
+            }
+            sm.registerListener(l, sm.getDefaultSensor(Sensor.TYPE_STEP_COUNTER, wakeUp), 3, 30_000_000)
+        }
+        watch.walk(10) // six seconds: still in the batch
+        assertEquals(mapOf(false to 0, true to 0), got)
+        watch.pass(30_000)
+        assertEquals(0, watch.cost.awakeMs)
+        assertEquals("the current count, then ten steps", 11, got[true])
     }
 
     // Catch-up walks.
@@ -159,11 +176,8 @@ class AlertBehaviorTest {
     @Test
     fun `reaching the day's target buzzes when the step batch arrives, once`() {
         watch.planBehindBy(0)
-        val service = Robolectric.buildService(StepListenerService::class.java).create().get()
-        fun batch(steps: Long) = watch.systemCall {
-            val end = Duration.ofMillis(watch.now)
-            service.onNewDataPointsReceived(DataPointContainer(listOf(IntervalDataPoint(DataType.STEPS_DAILY, steps, end.minusHours(1), end))))
-        }
+        Health.register(watch.app)
+        fun batch(steps: Long) = watch.systemCall { watch.sendHealthBatch(steps) }
         batch(4_799)
         watch.pass(2_000)
         assertEquals(0, watch.buzzes.size)

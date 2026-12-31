@@ -30,7 +30,7 @@ class CatchUpGoalTest(private val goal: Int, private val pace: Int, private val 
         assertEquals("buzzes", 1, watch.buzzes.size)
         assertEquals(listOf("Caught up!"), watch.notifications.map { it.title })
         val delay = watch.buzzes.single().reachedWearerAt!! - reachedAt
-        assertTrue("buzz came $delay ms after the goal", delay in 0..SimulatedWatch.STEP_BATCH_MS + 1_000)
+        assertTrue("buzz came $delay ms after the goal", delay in 0..SimulatedWatch.PROMPT_MS)
 
         watch.glance()
         assertEquals("buzzes after looking", 1, watch.buzzes.size)
