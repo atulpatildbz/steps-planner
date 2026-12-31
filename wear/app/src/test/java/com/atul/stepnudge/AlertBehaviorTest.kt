@@ -208,6 +208,50 @@ class AlertBehaviorTest {
     }
 
     @Test
+    fun `a request refused during a glance doesn't delay the buzz`() {
+        for (left in 60..120 step 5) {
+            watch.reset()
+            watch.planBehindBy(300)
+            val need = watch.startCatchUp()
+            watch.walk(need - left)
+            watch.refuseSensor = 1
+            watch.raiseWrist()
+            watch.pass(500)
+            watch.lowerWrist()
+            val at = watch.walk(left, perMinute = 180)
+            watch.pass(20_000)
+            val delay = watch.buzzes.single().reachedWearerAt!! - at
+            assertTrue("with $left left: $delay ms", delay <= SimulatedWatch.PROMPT_MS)
+        }
+    }
+
+    @Test
+    fun `the last step still buzzes while requests are being refused`() {
+        watch.planBehindBy(100)
+        val need = watch.startCatchUp()
+        watch.raiseWrist()
+        watch.walk(need - 1)
+        watch.pass(3_000)
+        watch.refuseSensor = 10
+        watch.lowerWrist()
+        val at = watch.walk(1)
+        watch.pass(10_000)
+        assertTrue(watch.buzzes.single().reachedWearerAt!! - at <= SimulatedWatch.PROMPT_MS)
+    }
+
+    @Test
+    fun `stopping while requests are being refused still counts the steps`() {
+        watch.planBehindBy(1_000)
+        val before = Store.todaySteps(watch.app)
+        watch.startCatchUp()
+        watch.walk(200)
+        watch.refuseSensor = 10
+        watch.tapStop()
+        watch.pass(2_000)
+        assertEquals(before + 200, Store.todaySteps(watch.app))
+    }
+
+    @Test
     fun `without a wake-up sensor it still buzzes, and still gives up when the alarm is late`() {
         watch.withoutWakeUpSensor()
         watch.planBehindBy(100)

@@ -139,6 +139,7 @@ class CatchUpService : Service(), SensorEventListener {
         wake.acquire(2 * FLUSH_MS)
         givingUp = true
         sensors.flush(this)
+        sensors.flush(keeper) // in case it's the only one listening
         handler.postDelayed({ finish(done = false) }, FLUSH_MS)
     }
 
@@ -158,6 +159,7 @@ class CatchUpService : Service(), SensorEventListener {
 
     /** (Re)starts the sensor. The counter runs since boot, so no steps are lost in between. */
     private fun listen() {
+        handler.removeCallbacks(relisten) // this is it; one left waiting would hold up the next
         live = screenLit()
         latencyMs = allowedLatency()
         stayAwake()
@@ -165,6 +167,7 @@ class CatchUpService : Service(), SensorEventListener {
         if (!sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL, (latencyMs * 1_000).toInt())) {
             // Shouldn't happen, but sleeping now would miss the goal: stay up and keep trying.
             wake.acquire(maxOf(AWAKE_MS, deadline - SystemClock.elapsedRealtime()))
+            sensors.flush(keeper)
             handler.postDelayed(relisten, LIVE_MS)
             return
         }
