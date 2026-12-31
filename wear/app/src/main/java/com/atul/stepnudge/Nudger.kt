@@ -29,7 +29,7 @@ object Nudger {
     private val BUZZ = longArrayOf(0, 600, 200, 600, 200, 600)
     private const val NOTIF_ID = 1
 
-    fun evaluate(c: Context) {
+    @Synchronized fun evaluate(c: Context) { // steps and alarms come in on different threads; buzz once
         val plan = Store.plan(c) ?: return cancelAlarm(c)
         val now = System.currentTimeMillis()
         val steps = Store.todaySteps(c)
@@ -61,7 +61,7 @@ object Nudger {
     }
 
     fun setMuted(c: Context, muted: Boolean) {
-        evaluate(c) // while still muted, so marks crossed in the meantime don't all buzz on unmuting
+        if (!muted) evaluate(c) // while still muted, so marks crossed in the meantime don't all buzz now
         Store.setMuted(c, muted)
         evaluate(c) // sets or cancels the alarm
     }

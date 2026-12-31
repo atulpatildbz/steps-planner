@@ -134,7 +134,7 @@ private fun App(ambient: Boolean) {
             val stopCounter = Health.watchCounter(c)
             try {
                 while (true) {
-                    Health.flushThen(c, 2_000, alreadyCounting = true) { Nudger.evaluate(c) }
+                    Health.flushThen(c, 2_000) { Nudger.evaluate(c) }
                     delay(60_000)
                 }
             } finally {

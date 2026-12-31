@@ -98,6 +98,17 @@ class ScreenTest {
     }
 
     @Test
+    fun `the screen keeps up while you sit still`() {
+        Health.register(c)
+        watch.planBehindBy(0)
+        watch.sendHealthBatch()
+        open()
+        sees("On track"); doesNotSee("Catch up")
+        repeat(20) { watch.pass(57_000); ui.mainClock.advanceTimeBy(60_000); watch.pass(3_000); ui.waitForIdle() }
+        sees("Catch up"); sees("updated just now")
+    }
+
+    @Test
     fun `Refresh fetches the steps Health Services is holding`() {
         Health.register(c)
         watch.planBehindBy(0)

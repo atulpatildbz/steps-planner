@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -73,12 +75,13 @@ class CatchUpService : Service(), SensorEventListener {
     private var givingUp = false // listening again would let the watch sleep before we're done
     private var deadline = 0L // ms since boot
     private var live = false
+    private var heard = false // from the sensor, since we last asked it
     private var latencyMs = 0L
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) finish(done = false)
+        if (intent?.action == ACTION_STOP) if (running && !heard) finishSoon() else finish(done = false)
         if (intent?.action == ACTION_STOP || running) return START_NOT_STICKY
         running = true
         need = intent?.getIntExtra("need", 0) ?: 0
@@ -90,8 +93,10 @@ class CatchUpService : Service(), SensorEventListener {
         // Give up after 3x the expected walk (min 15 min) so a forgotten catch-up doesn't linger.
         val maxMs = maxOf(15, need * 3 / (Store.plan(this)?.pace ?: 100)) * 60_000L
         deadline = startedAt + maxMs
+        // Even if the watch is lying still on a table, when it puts off ordinary alarms.
+        ContextCompat.registerReceiver(this, giveUp, IntentFilter(ACTION_GIVE_UP), ContextCompat.RECEIVER_NOT_EXPORTED)
         getSystemService(AlarmManager::class.java)
-            .set(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, "stepnudge:give-up", giveUp, handler)
+            .setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, giveUpIntent())
 
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "stepnudge:catchup")
         wake.setReferenceCounted(false)
@@ -107,8 +112,16 @@ class CatchUpService : Service(), SensorEventListener {
         return START_NOT_STICKY
     }
 
+    private val giveUp = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) = finishSoon()
+    }
+
+    private fun giveUpIntent() =
+        PendingIntent.getBroadcast(this, 3, Intent(ACTION_GIVE_UP).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
+
     /** Collects the steps the sensor is still holding first, so they count. */
-    private val giveUp = AlarmManager.OnAlarmListener {
+    private fun finishSoon() {
+        if (!running || givingUp) return
         stayAwake()
         givingUp = true
         sensors.flush(this)
@@ -132,6 +145,7 @@ class CatchUpService : Service(), SensorEventListener {
     /** (Re)starts the sensor. The counter runs since boot, so no steps are lost in between. */
     private fun listen() {
         live = screenLit()
+        heard = false
         latencyMs = allowedLatency()
         stayAwake()
         sensors.unregisterListener(this)
@@ -145,6 +159,7 @@ class CatchUpService : Service(), SensorEventListener {
 
     override fun onSensorChanged(e: SensorEvent) {
         if (!running) return
+        heard = true
         val at = e.timestamp / 1_000_000
         // Readings from before the start only set the starting point; the first can be another app's old one.
         if (baseline < 0 || at <= startedAt) baseline = maxOf(baseline, e.values[0])
@@ -174,7 +189,8 @@ class CatchUpService : Service(), SensorEventListener {
         stayAwake()
         sensors.unregisterListener(this)
         handler.removeCallbacksAndMessages(null)
-        getSystemService(AlarmManager::class.java).cancel(giveUp)
+        getSystemService(AlarmManager::class.java).cancel(giveUpIntent())
+        unregisterReceiver(giveUp)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(screen)
 
         // Count the walk straight away rather than waiting for Health Services' next batch.
@@ -234,6 +250,7 @@ class CatchUpService : Service(), SensorEventListener {
     }
 
     companion object {
+        private const val ACTION_GIVE_UP = "com.atul.stepnudge.GIVE_UP_CATCH_UP"
         const val ACTION_STOP = "com.atul.stepnudge.STOP_CATCH_UP"
         private const val CHANNEL = "catchup"
         private const val NOTIF_ID = 2

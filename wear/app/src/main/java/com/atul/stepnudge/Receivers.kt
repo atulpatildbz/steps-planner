@@ -15,7 +15,7 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         // Pull in any batched steps first, so we don't nudge someone who's already walking.
         val pending = goAsync()
-        Health.quickFlushThen(c, 3_000) {
+        Health.flushThen(c, 3_000) {
             Nudger.evaluate(c)
             pending.finish()
         }

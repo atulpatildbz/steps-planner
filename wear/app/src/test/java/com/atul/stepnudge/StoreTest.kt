@@ -1,5 +1,7 @@
 package com.atul.stepnudge
 
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,6 +10,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Today's count: Health Services' total, kept live with the raw step counter, never carried past midnight. */
 @RunWith(RobolectricTestRunner::class)
@@ -81,26 +84,46 @@ class StoreTest {
     }
 
     @Test
-    fun `a counter that hasn't moved means the count still stands`() {
-        Store.saveSteps(c, 800)
-        assertFalse("never paired, so ask Health Services", Store.syncCounter(c, 5_000, watch.now))
-        watch.pass(hour)
-        assertTrue(Store.syncCounter(c, 5_000, watch.now))
-        assertEquals(800, today)
-        assertFalse("moved since", Store.syncCounter(c, 5_010, watch.now))
-        watch.pass(12 * hour)
-        assertFalse("a new day", Store.syncCounter(c, 5_010, watch.now))
-        assertEquals(0, today)
-    }
-
-    @Test
     fun `after a reboot the old pairing is dropped even once the counter has overtaken it`() {
         Store.saveBatch(c, 1_000, watch.now)
         Store.syncCounter(c, 200, watch.now)
         c.getSharedPreferences("nudge", 0).edit().putLong("pairedBoot", -3_600_000).apply() // paired before a reboot
         watch.pass(60_000)
-        assertFalse(Store.syncCounter(c, 300, watch.now)) // 300 steps since the reboot, not 100 since the pairing
+        Store.syncCounter(c, 300, watch.now) // 300 steps since the reboot, not 100 since the pairing
         assertEquals(1_000, today)
+    }
+
+    @Test
+    @Config(shadows = [BootedAnHourLater::class])
+    fun `updating the app keeps the day's pairing`() {
+        Store.saveBatch(c, 1_000, watch.now)
+        Store.syncCounter(c, 5_000, watch.now)
+        // Earlier versions didn't note which boot a pairing belongs to.
+        c.getSharedPreferences("nudge", 0).edit().remove("pairedBoot").apply()
+        watch.pass(3 * 60_000)
+        Store.syncCounter(c, 5_050, watch.now)
+        assertEquals(1_050, today)
+    }
+
+    /** Health Services and the step sensor report on different threads. */
+    @Test
+    fun `a batch and a reading at the same moment still pair`() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            for (i in 1..300) {
+                val counter = 5_000L + i * 100; val steps = 1_000L + i * 100
+                val both = CyclicBarrier(2)
+                watch.pass(10_000)
+                val at = watch.now
+                listOf(
+                    pool.submit { both.await(); Store.saveBatch(c, steps, at) },
+                    pool.submit { both.await(); Store.syncCounter(c, counter, at, at) },
+                ).forEach { it.get() }
+                watch.pass(10_000)
+                Store.syncCounter(c, counter + 50, watch.now)
+                assertEquals("round $i", steps + 50, today)
+            }
+        } finally { pool.shutdown() }
     }
 
     @Test

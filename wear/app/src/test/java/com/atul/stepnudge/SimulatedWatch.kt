@@ -71,6 +71,7 @@ object SimulatedWatch {
     private class Registration(val listener: SensorEventListener, val sensor: Sensor, val latencyMs: Long) {
         val queue = mutableListOf<Pair<Float, Long>>() // count, time of the step
         var flush = false
+        var current: Triple<Float, Long, Long>? = null // count, time of the step, when we get to hear it
     }
 
     private const val TICK_MS = 100L
@@ -133,7 +134,7 @@ object SimulatedWatch {
         val sm = shadowOf(app.getSystemService(SensorManager::class.java))
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER))
         sm.addSensor(ShadowSensor.newInstance(Sensor.TYPE_STEP_COUNTER).also { shadowOf(it).setWakeUpFlag(true) })
-        cost = Cost(); staleReading = 0
+        cost = Cost(); staleReading = 0; dozing = false
         app.getSharedPreferences("nudge", 0).registerOnSharedPreferenceChangeListener(countWrites)
     }
 
@@ -241,6 +242,7 @@ object SimulatedWatch {
     private fun hardware() {
         if (!asleep) looper.idle()
         for (r in sensors.toList()) {
+            r.current?.takeIf { now >= it.third }?.let { r.queue += it.first to it.second; r.flush = true; r.current = null }
             val due = r.flush || (r.queue.isNotEmpty() && now - r.queue.first().second >= r.latencyMs)
             if (!due || r !in sensors) continue
             if (!asleep) deliver(r)
@@ -293,6 +295,9 @@ object SimulatedWatch {
     private val alarms get() = shadowOf(app.getSystemService(AlarmManager::class.java))
     val nextAlarmAt: Long? get() = alarms.peekNextScheduledAlarm()?.triggerAtMs
 
+    /** A watch left lying still puts off alarms that don't insist. */
+    var dozing = false
+
     private var inAlarm = false
     private var calling: SensorEventListener? = null
 
@@ -301,7 +306,7 @@ object SimulatedWatch {
 
     /** Runs an alarm that's due. The system lets go as soon as the app has decided. */
     private fun runDueAlarm() {
-        val alarm = alarms.peekNextScheduledAlarm() ?: return
+        val alarm = alarms.scheduledAlarms.filter { !dozing || it.isAllowWhileIdle }.minByOrNull { it.triggerAtMs } ?: return
         if (alarm.triggerAtMs > System.currentTimeMillis()) return
         inAlarm = true
         cost.alarms++
@@ -345,10 +350,14 @@ object SimulatedWatch {
     fun onRegister(listener: SensorEventListener, sensor: Sensor, latencyMs: Long): Boolean {
         if (sensors.any { it.listener === listener && it.sensor === sensor }) return false
         // A new listener is told the current count, but like any other reading it may sit in the batch.
-        // If another app has the sensor on, it first gets the last count that app saw, which can be old.
+        // If another app has the sensor on, it first gets the last count that app saw, which can be old,
+        // and nothing says so: the current one comes in a separate call, later.
         sensors += Registration(listener, sensor, latencyMs).also {
-            if (staleReading > 0) it.queue += (counter - staleReading).toFloat() to now - 60_000
-            it.queue += counter.toFloat() to maxOf(lastStepAt, now - 1)
+            val lastStep = maxOf(lastStepAt, now - 1)
+            if (staleReading > 0) {
+                it.queue += (counter - staleReading).toFloat() to now - 60_000
+                it.current = Triple(counter.toFloat(), lastStep, now + 200)
+            } else it.queue += counter.toFloat() to lastStep
         }
         return true
     }

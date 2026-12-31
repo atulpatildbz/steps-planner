@@ -70,7 +70,7 @@ class CostTest {
         Nudger.evaluate(watch.app)
         watch.resetCost()
         watch.pass(7 * 3_600_000L)
-        costsAtMost(14.5, "sitting still 7 h") // eight nudges, each holding the watch for its buzz
+        costsAtMost(35.0, "sitting still 7 h") // eight nudges, each waiting 3 s for the latest steps
     }
 
     /** The app shows no emoji, so it shouldn't look up and load an emoji font each time it's opened. */

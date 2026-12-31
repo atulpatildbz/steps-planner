@@ -26,7 +26,10 @@ data class NudgeState(
     val unreachableSent: Boolean,
 )
 
-/** Everything lives in SharedPreferences, keyed to today's date so it all resets at midnight. */
+/**
+ * Everything lives in SharedPreferences, keyed to today's date so it all resets at midnight.
+ * Health Services and the step sensor call in on different threads, so saving steps takes turns.
+ */
 object Store {
     private fun prefs(c: Context) = c.getSharedPreferences("nudge", Context.MODE_PRIVATE)
 
@@ -41,7 +44,7 @@ object Store {
     fun today() = localNow().toLocalDate().toString()
 
     /** Today's count is whatever the latest reading says; a reading can correct an earlier one downwards. */
-    fun saveSteps(c: Context, steps: Long) = prefs(c).edit().putSteps(c, steps).apply()
+    @Synchronized fun saveSteps(c: Context, steps: Long) = prefs(c).edit().putSteps(c, steps).apply()
 
     private fun SharedPreferences.Editor.putSteps(c: Context, steps: Long) = this
         .putLong("steps", steps)
@@ -57,7 +60,7 @@ object Store {
      * Batches arrive late, so one can land after midnight still carrying yesterday's total; we drop those,
      * and any batch older than one we already have.
      */
-    fun saveBatch(c: Context, steps: Long, endMs: Long) {
+    @Synchronized fun saveBatch(c: Context, steps: Long, endMs: Long) {
         val p = prefs(c)
         val day = Instant.ofEpochMilli(bootedAt() + endMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
         if (day != today()) return
@@ -89,22 +92,18 @@ object Store {
      * The raw step counter (steps since boot) is always live. Its last step was at [counterAt] and none
      * came before we read it at [readAt] (both ms since boot), so a batch ending in that window counts
      * exactly the same steps: we pair the two, and between batches add the counter's steps since then.
-     * Returns whether today's count is now up to date.
      */
-    fun syncCounter(c: Context, counter: Long, counterAt: Long, readAt: Long = SystemClock.elapsedRealtime()): Boolean {
-        val p = prefs(c)
-        // Not a step since we last looked, earlier today: whatever we knew then still stands.
-        val unmoved = hasStepsToday(c) && p.getString("counterDate", null) == today() &&
-            p.getLong("counterBoot", 0).sameBoot() && p.getLong("counter", -1) == counter
-        val e = p.edit()
-            .putString("counterDate", today())
+    @Synchronized fun syncCounter(c: Context, counter: Long, counterAt: Long, readAt: Long = SystemClock.elapsedRealtime()) {
+        val e = prefs(c).edit()
             .putLong("counter", counter)
             .putLong("counterAt", counterAt)
             .putLong("counterReadAt", readAt)
             .putLong("counterBoot", bootedAt())
-        return e.sync(c, counter, counterAt, readAt, batchThisBoot(c), batchToday(c)).also { e.apply() } || unmoved
+        e.sync(c, counter, counterAt, readAt, batchThisBoot(c), batchToday(c))
+        e.apply()
     }
 
+    /** Returns whether it could tell today's count. */
     private fun SharedPreferences.Editor.sync(
         c: Context, counter: Long, counterAt: Long, readAt: Long, batch: Batch?, batchToday: Long?,
     ): Boolean {
@@ -119,7 +118,8 @@ object Store {
         val p = prefs(c)
         val pairedCounter = p.getLong("pairedCounter", -1)
         // The counter restarts from zero on reboot, so a pairing only holds within one boot.
-        if (p.getString("pairedDate", null) != today() || !p.getLong("pairedBoot", 0).sameBoot() || pairedCounter !in 0..counter) return false
+        // Earlier versions didn't save which, so trust a pairing from just before the update.
+        if (p.getString("pairedDate", null) != today() || !p.getLong("pairedBoot", bootedAt()).sameBoot() || pairedCounter !in 0..counter) return false
         // Never below Health Services' own count, in case the counter reading is older than its batch.
         putSteps(c, maxOf(p.getLong("pairedSteps", 0) + counter - pairedCounter, batchToday ?: 0))
         return true

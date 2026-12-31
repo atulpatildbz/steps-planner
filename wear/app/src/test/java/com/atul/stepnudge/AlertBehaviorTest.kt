@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -132,6 +133,40 @@ class AlertBehaviorTest {
             watch.pass(5_000)
             assertTrue("sprinting after $slow", watch.buzzes.single().reachedWearerAt!! - at <= SimulatedWatch.PROMPT_MS)
         }
+    }
+
+    @Test
+    fun `stopping counts the steps the sensor was still holding`() {
+        watch.planBehindBy(1_000)
+        val before = Store.todaySteps(watch.app)
+        watch.startCatchUp()
+        watch.walk(200)
+        watch.tapStop()
+        watch.pass(1_000)
+        assertFalse(watch.walking)
+        assertEquals(before + 200, Store.todaySteps(watch.app))
+    }
+
+    @Test
+    fun `stopping is instant once the walk is on screen`() {
+        watch.planBehindBy(1_000)
+        watch.startCatchUp()
+        watch.walk(200)
+        watch.raiseWrist()
+        watch.pass(1_000)
+        watch.tapStop()
+        assertFalse(watch.walking)
+    }
+
+    @Test
+    fun `a catch-up forgotten on the nightstand still ends`() {
+        watch.planBehindBy(100)
+        watch.startCatchUp()
+        watch.walk(10)
+        watch.dozing = true
+        watch.pass(20 * 60_000)
+        assertFalse(watch.walking)
+        assertEquals(0, watch.sensorsInUse)
     }
 
     @Test
@@ -276,6 +311,38 @@ class AlertBehaviorTest {
         assertEquals(1, watch.buzzes.size)
         watch.pass(10_000)
         assertTrue(watch.asleep)
+    }
+
+    /** The step sensor may first repeat an old count, so an alarm has to hear from Health Services too. */
+    private fun noNudgeWhileWalking(stale: Int, paired: Boolean) {
+        Health.register(watch.app)
+        watch.planBehindBy(0)
+        watch.sendHealthBatch()
+        if (paired) Store.syncCounter(watch.app, 5_000, watch.now)
+        Nudger.evaluate(watch.app)
+        watch.pass(watch.nextAlarmAt!! - watch.now - 4 * 60_000)
+        watch.walk(390)
+        // Read once along the way, before Health Services sent those steps.
+        if (!paired) Store.syncCounter(watch.app, 5_390, watch.now - 5_000)
+        watch.staleReading = stale
+        watch.sitStillUntilAlarm()
+        watch.pass(5_000)
+        assertEquals(emptyList<String>(), watch.notifications.map { it.title })
+    }
+
+    @Test fun `no nudge while walking`() = noNudgeWhileWalking(stale = 0, paired = true)
+    @Test fun `no nudge while walking, old reading first`() = noNudgeWhileWalking(stale = 390, paired = true)
+    @Test fun `no nudge while walking, count unknown`() = noNudgeWhileWalking(stale = 0, paired = false)
+
+    @Test
+    fun `muting just as a nudge is due doesn't buzz`() {
+        watch.planBehindBy(0)
+        Nudger.evaluate(watch.app)
+        SystemClock.setCurrentTimeMillis(watch.now + 60 * 60_000) // the alarm is just about to run
+        watch.raiseWrist()
+        Nudger.setMuted(watch.app, true)
+        watch.pass(5_000)
+        assertEquals(0, watch.buzzes.size + watch.notifications.size)
     }
 
     @Test
