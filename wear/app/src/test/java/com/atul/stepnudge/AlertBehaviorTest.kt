@@ -192,6 +192,8 @@ class AlertBehaviorTest {
         watch.pass(12 * 60_000)
         watch.newDay()
         watch.tapStop()
+        watch.pass(1_000)
+        assertFalse(watch.walking)
         assertEquals(0, Store.todaySteps(watch.app))
     }
 
